@@ -26,6 +26,7 @@
     <!-- AWS SDK (S3, CloudWatch) -->
     <PackageReference Include="AWSSDK.S3" Version="3.7.0" />
     <PackageReference Include="AWSSDK.CloudWatch" Version="3.7.0" />
+    <PackageReference Include="Twilio" Version="8.2.0" />
   </ItemGroup>
 
 </Project>

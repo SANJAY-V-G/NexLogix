@@ -55,6 +55,69 @@ export async function createShipment(token, shipmentData) {
 }
 
 /**
+ * Fetch delivery exceptions from backend.
+ * @param {string} token
+ * @param {string} status - 'Open' | 'Resolved' | 'Escalated' | null
+ */
+export async function getExceptions(token, status = null) {
+  const url = status
+    ? `${API_BASE}/api/exceptions?status=${encodeURIComponent(status)}`
+    : `${API_BASE}/api/exceptions`;
+  const response = await fetch(url, {
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to fetch exceptions.');
+  return response.json();
+}
+
+/**
+ * Resolve an exception by ID in MySQL with optional customer details.
+ * @param {string} token
+ * @param {number} exceptionId
+ * @param {object} resolutionDetails
+ */
+export async function resolveException(token, exceptionId, resolutionDetails = {}) {
+  const response = await fetch(`${API_BASE}/api/exceptions/${exceptionId}/resolve`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(resolutionDetails),
+  });
+  if (!response.ok) throw new Error('Failed to resolve exception.');
+  return response.json();
+}
+
+/**
+ * Reassign an exception shipment to another route in MySQL.
+ * @param {string} token
+ * @param {number} exceptionId
+ * @param {string} targetRoute
+ */
+export async function reassignException(token, exceptionId, targetRoute = 'Terminal 4 · R-099 Standby') {
+  const response = await fetch(`${API_BASE}/api/exceptions/${exceptionId}/reassign`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ targetRoute }),
+  });
+  if (!response.ok) throw new Error('Failed to reassign exception.');
+  return response.json();
+}
+
+/**
+ * Commit counterfactual route simulation and push to driver app.
+ * @param {string} token
+ * @param {object} payload
+ */
+export async function commitRouteDispatch(token, payload) {
+  const response = await fetch(`${API_BASE}/api/shipments/routes/commit-dispatch`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error('Failed to commit route dispatch.');
+  return response.json();
+}
+
+/**
  * Fetch delivery risk prediction from the Python ML service (via backend proxy).
  * @param {string} token
  * @param {number} shipmentId

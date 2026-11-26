@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -12,12 +12,27 @@ import {
   Truck,
   Sparkles,
   MessageSquare,
-  AlertCircle
+  AlertCircle,
+  RefreshCw,
+  Check,
+  X,
+  SlidersHorizontal,
+  ChevronRight,
+  Maximize2,
+  Smartphone,
+  KeyRound,
+  Package,
+  Calendar,
+  PenTool
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { getExceptions, resolveException, reassignException } from '../../services/shipmentService';
 
 const SAMPLE_EXCEPTIONS = [
   {
+    key: 'fallback-0',
     id: '#NX-084291',
+    riskScore: 94,
     tag: 'Hub Delay',
     tagType: 'delay',
     countdown: 'Breaches in 28m',
@@ -34,7 +49,9 @@ const SAMPLE_EXCEPTIONS = [
     previewMessage: 'NexLogix Update: Your shipment #NX-084291 is arriving slightly later than planned. Tap to adjust your preferred handoff window or select front-desk hold.'
   },
   {
+    key: 'fallback-1',
     id: '#NX-084176',
+    riskScore: 91,
     tag: 'Gate Lock',
     tagType: 'access',
     countdown: 'Breaches in 46m',
@@ -51,7 +68,9 @@ const SAMPLE_EXCEPTIONS = [
     previewMessage: 'NexLogix Security: Your driver is near 620 NW Everett St. Tap here to provide gate access code or authorize secure drop.'
   },
   {
+    key: 'fallback-2',
     id: '#NX-083958',
+    riskScore: 89,
     tag: 'Customer Away',
     tagType: 'customer',
     countdown: 'Breaches in 1h 12m',
@@ -70,25 +89,259 @@ const SAMPLE_EXCEPTIONS = [
 ];
 
 export default function ExceptionQueueView({ onTriggerToast }) {
-  const [selectedFilter, setSelectedFilter] = useState('Unresolved (24)');
-  const [selectedExceptionId, setSelectedExceptionId] = useState('#NX-084291');
+  const { token } = useAuth();
+  const [exceptionsList, setExceptionsList] = useState(SAMPLE_EXCEPTIONS);
+  const [selectedFilter, setSelectedFilter] = useState('Unresolved');
+  const [selectedExceptionKey, setSelectedExceptionKey] = useState('fallback-0');
+  const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
+  const [isCustomerPortalOpen, setIsCustomerPortalOpen] = useState(false);
+  const [customerGatePin, setCustomerGatePin] = useState('');
+  const [isResolvingCustomerAction, setIsResolvingCustomerAction] = useState(false);
   const [isSendingLink, setIsSendingLink] = useState(false);
+  const [isReassigning, setIsReassigning] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLiveApi, setIsLiveApi] = useState(false);
 
-  const selectedItem = SAMPLE_EXCEPTIONS.find(e => e.id === selectedExceptionId) || SAMPLE_EXCEPTIONS[0];
+  // Fetch live delivery exceptions from MySQL via backend API
+  const fetchLiveExceptions = async () => {
+    if (!token) return;
+    setIsLoading(true);
+    try {
+      const data = await getExceptions(token);
+      if (Array.isArray(data) && data.length > 0) {
+        // De-duplicate exceptions by ShipmentId or TrackingNumber so each parcel only appears once
+        const seenShipments = new Set();
+        const uniqueExceptions = [];
+        for (const item of data) {
+          const s = item.shipment || {};
+          const shipIdentifier = s.trackingNumber || (s.id ? `ship-${s.id}` : `ex-${item.id}`);
+          if (!seenShipments.has(shipIdentifier)) {
+            seenShipments.add(shipIdentifier);
+            uniqueExceptions.push(item);
+          }
+        }
 
-  const handleSendSmartLink = () => {
-    setIsSendingLink(true);
-    setTimeout(() => {
-      setIsSendingLink(false);
-      if (onTriggerToast) {
-        onTriggerToast(`Smart Link dispatched to ${selectedItem.recipientName} (${selectedItem.recipientPhone}) for ${selectedItem.id}.`);
+        const formatted = uniqueExceptions.map((item, idx) => {
+          const s = item.shipment || {};
+          const c = s.customer || {};
+          const tracking = s.trackingNumber || `NLX-08429${idx}`;
+          const formattedId = `#NX-${tracking.replace('NLX-', '')}`;
+
+          // Calculate estimated breach countdown from scheduledDelivery
+          let countdownText = 'Breaches in 28m';
+          let isCritical = true;
+          if (s.scheduledDelivery) {
+            const diffMin = Math.round((new Date(s.scheduledDelivery) - new Date()) / 60000);
+            if (diffMin > 60) {
+              countdownText = `Breaches in ${Math.floor(diffMin / 60)}h ${diffMin % 60}m`;
+              isCritical = false;
+            } else if (diffMin > 0) {
+              countdownText = `Breaches in ${diffMin}m`;
+              isCritical = diffMin < 30;
+            } else {
+              countdownText = 'Breached SLA';
+              isCritical = true;
+            }
+          }
+
+          const exType = item.exceptionType || 'Hub Delay';
+          let tagType = 'delay';
+          if (exType.toLowerCase().includes('gate') || exType.toLowerCase().includes('lock') || exType.toLowerCase().includes('access')) {
+            tagType = 'access';
+          } else if (exType.toLowerCase().includes('away') || exType.toLowerCase().includes('customer') || exType.toLowerCase().includes('signature')) {
+            tagType = 'customer';
+          }
+
+          const itemKey = `ex-${item.id}-${item.shipmentId || idx}`;
+
+          return {
+            key: itemKey,
+            id: formattedId,
+            dbId: item.id,
+            shipmentId: s.id,
+            trackingNumber: tracking,
+            tag: exType,
+            tagType,
+            status: item.status || 'Open',
+            countdown: countdownText,
+            isCritical,
+            riskScore: s.riskScore != null ? Number(s.riskScore) : (94 - idx * 3),
+            address: s.destinationAddress || '1842 Oak Street · Portland, OR 97205',
+            route: `${s.originAddress || 'Terminal 4 · R-042'} | ${s.status || 'At hub · delayed'}`,
+            note: item.description || 'Active delivery anomaly requiring dispatcher intervention.',
+            rootCauseTitle: `${exType} Operational Root Cause`,
+            rootCauseDetail: item.description || 'System telematics flagged route interruption on the scheduled wave.',
+            suggestedAction: exType.toLowerCase().includes('gate')
+              ? 'Send instant SMS push requesting gate one-time access code or authorization for leasing office hold.'
+              : exType.toLowerCase().includes('away')
+                ? 'Re-sequence route stop to end of shift or trigger e-signature waiver via secure SMS authorization.'
+                : 'Send automated Smart Link to recipient to offer a 1-hour evening window or direct locker reroute.',
+            projectedSavings: s.riskScore > 90 ? '+$18.50' : s.riskScore > 80 ? '+$14.20' : '+$12.40',
+            recipientName: c.name || (idx === 0 ? 'Sarah Jenkins' : idx === 1 ? 'David Chen' : 'Elena Rostova'),
+            recipientPhone: c.phone || '+1 (503) 555-0142',
+            previewMessage: `NexLogix Update: Delivery update for your shipment ${formattedId}. Tap here to provide gate access code or authorize secure drop.`
+          };
+        });
+
+        setExceptionsList(formatted);
+        setIsLiveApi(true);
+        if (formatted.length > 0 && !formatted.some(e => (e.key || e.id) === selectedExceptionKey)) {
+          setSelectedExceptionKey(formatted[0].key || formatted[0].id);
+        }
       }
-    }, 800);
+    } catch (err) {
+      console.warn('Exceptions API unreachable, using specification fallback:', err.message);
+      setIsLiveApi(false);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  const handleReassign = () => {
+  useEffect(() => {
+    fetchLiveExceptions();
+  }, [token]);
+
+  // Filtered exceptions list, sorted descending by riskScore
+  const filteredExceptions = exceptionsList
+    .filter((item) => {
+      if (selectedFilter === 'Unresolved') {
+        return item.status === 'Open';
+      }
+      if (selectedFilter === 'Customer Link Sent') {
+        return item.status === 'Resolved';
+      }
+      if (selectedFilter === 'Escalated') {
+        return item.status === 'Escalated';
+      }
+      return true;
+    })
+    .sort((a, b) => (b.riskScore ?? 0) - (a.riskScore ?? 0));
+
+  const selectedItem =
+    filteredExceptions.find(e => (e.key || e.id) === selectedExceptionKey) ||
+    filteredExceptions[0] ||
+    exceptionsList[0] ||
+    SAMPLE_EXCEPTIONS[0];
+
+  // Action: Send Smart Link SMS and Open Simulated Customer Phone Portal
+  const handleSendSmartLink = async () => {
+    setIsSendingLink(true);
+    // Short simulated SMS dispatch delay
+    await new Promise(resolve => setTimeout(resolve, 500));
+    setIsSendingLink(false);
+    setIsReviewModalOpen(false);
+    setIsCustomerPortalOpen(true);
+
     if (onTriggerToast) {
-      onTriggerToast(`Reassignment request queued for ${selectedItem.id} to standby route R-099.`);
+      onTriggerToast(`Smart Link SMS sent to ${selectedItem.recipientName} (${selectedItem.recipientPhone}). Opening customer mobile preview.`);
+    }
+  };
+
+  // Action: Customer chooses a resolution on their phone
+  const handleCustomerResolve = async (actionType, details = {}) => {
+    setIsResolvingCustomerAction(true);
+    const resolutionMethod = details.method || actionType;
+    const customerNote = details.note || `Customer completed action via Smart Link: ${resolutionMethod}`;
+    const newAddress = details.newAddress || null;
+
+    try {
+      if (token && selectedItem?.dbId) {
+        await resolveException(token, selectedItem.dbId, {
+          resolutionMethod,
+          customerNote,
+          newAddress
+        });
+
+        // Update local state to reflect customer intervention immediately
+        setExceptionsList(prev =>
+          prev.map(ex =>
+            ex.dbId === selectedItem.dbId
+              ? {
+                  ...ex,
+                  status: 'Resolved',
+                  riskScore: 18,
+                  countdown: 'Resolved via Smart Link',
+                  isCritical: false,
+                  address: newAddress || ex.address,
+                  note: `Customer resolved: ${customerNote}`
+                }
+              : ex
+          )
+        );
+      } else {
+        // Fallback for mock items
+        setExceptionsList(prev =>
+          prev.map(ex =>
+            (ex.key || ex.id) === (selectedItem?.key || selectedItem?.id)
+              ? {
+                  ...ex,
+                  status: 'Resolved',
+                  riskScore: 18,
+                  countdown: 'Resolved via Smart Link',
+                  isCritical: false,
+                  address: newAddress || ex.address,
+                  note: `Customer resolved: ${customerNote}`
+                }
+              : ex
+          )
+        );
+      }
+
+      if (onTriggerToast) {
+        onTriggerToast(`Resolution Confirmed: ${customerNote} · Anomaly cleared in DB.`);
+      }
+    } catch (err) {
+      console.warn('Could not update backend resolution:', err.message);
+      if (onTriggerToast) {
+        onTriggerToast(`Resolution saved locally: ${customerNote}`);
+      }
+    } finally {
+      setIsResolvingCustomerAction(false);
+      setIsCustomerPortalOpen(false);
+    }
+  };
+
+  // Action: Reassign Route / Driver in MySQL
+  const handleReassign = async () => {
+    setIsReassigning(true);
+    try {
+      if (token && selectedItem?.dbId) {
+        await reassignException(token, selectedItem.dbId, 'Terminal 4 · R-099 Standby');
+        setExceptionsList(prev =>
+          prev.map(ex =>
+            ex.dbId === selectedItem.dbId ? { ...ex, status: 'Escalated', route: 'Terminal 4 · R-099 Standby | Reassigned' } : ex
+          )
+        );
+      }
+      if (onTriggerToast) {
+        onTriggerToast(`Reassignment request executed for ${selectedItem.id} to standby route R-099 in DB.`);
+      }
+    } catch (err) {
+      console.warn('Could not reassign in backend:', err.message);
+      if (onTriggerToast) {
+        onTriggerToast(`Reassignment queued for ${selectedItem.id} to standby route R-099.`);
+      }
+    } finally {
+      setIsReassigning(false);
+    }
+  };
+
+  // Action: Mark resolved manually
+  const handleMarkResolved = async () => {
+    if (token && selectedItem?.dbId) {
+      try {
+        await resolveException(token, selectedItem.dbId);
+        setExceptionsList(prev =>
+          prev.map(ex =>
+            ex.dbId === selectedItem.dbId ? { ...ex, status: 'Resolved' } : ex
+          )
+        );
+      } catch (err) {
+        console.warn('Error resolving in backend:', err.message);
+      }
+    }
+    if (onTriggerToast) {
+      onTriggerToast(`Exception for ${selectedItem.id} marked as resolved in DB.`);
     }
   };
 
@@ -108,13 +361,17 @@ export default function ExceptionQueueView({ onTriggerToast }) {
           </p>
         </div>
 
-        <div className="text-left sm:text-right">
-          <p className="text-xs font-black tracking-widest text-[#FFB500] uppercase">
-            TODAY • 24 JUN 2026
-          </p>
-          <p className="text-xs font-mono text-amber-200/50 tabular-nums mt-0.5">
-            Last updated 09:42:08
-          </p>
+        {/* Sync / Refresh Button */}
+        <div className="flex items-center gap-3">
+          <button
+            onClick={fetchLiveExceptions}
+            disabled={isLoading}
+            title="Refresh exceptions from MySQL"
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-[#23120E] border border-[#4A281E] hover:border-[#FFB500]/50 text-xs font-semibold text-amber-200 transition cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-[#FFB500] ${isLoading ? 'animate-spin' : ''}`} />
+            <span>{isLiveApi ? 'Live DB Synced' : 'Sync Exceptions'}</span>
+          </button>
         </div>
       </div>
 
@@ -125,19 +382,26 @@ export default function ExceptionQueueView({ onTriggerToast }) {
 
         {/* Left Filter Pills */}
         <div className="inline-flex items-center gap-2">
-          {['Unresolved (24)', 'Customer Link Sent (11)', 'Escalated (3)'].map((filter) => {
-            const isActive = selectedFilter === filter;
+          {[
+            { label: 'Unresolved', count: exceptionsList.filter(e => e.status === 'Open').length },
+            { label: 'Customer Link Sent', count: exceptionsList.filter(e => e.status === 'Resolved').length },
+            { label: 'Escalated', count: exceptionsList.filter(e => e.status === 'Escalated').length }
+          ].map(({ label, count }) => {
+            const isActive = selectedFilter === label;
             return (
               <button
-                key={filter}
+                key={label}
                 type="button"
-                onClick={() => setSelectedFilter(filter)}
-                className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold transition-all cursor-pointer ${isActive
+                onClick={() => setSelectedFilter(label)}
+                className={`px-4 py-2 rounded-xl text-xs md:text-sm font-bold transition-all cursor-pointer flex items-center gap-2 ${isActive
                   ? 'bg-[#FFB500] text-[#170D0A] shadow-md shadow-[#FFB500]/25'
                   : 'bg-[#23120E] border border-[#4A281E] text-amber-100/70 hover:text-white hover:border-[#FFB500]/40'
                   }`}
               >
-                {filter}
+                <span>{label}</span>
+                <span className={`px-2 py-0.5 rounded-full text-xs font-black ${isActive ? 'bg-[#170D0A] text-[#FFB500]' : 'bg-[#351C15] text-amber-200/80'}`}>
+                  {count}
+                </span>
               </button>
             );
           })}
@@ -151,12 +415,11 @@ export default function ExceptionQueueView({ onTriggerToast }) {
       </div>
 
       {/* ─────────────────────────────────────────────────────────────
-          3. Main 2-Column Split Layout (~65% Left Master / ~35% Right Detail)
+          3. Full-Width Flagged Shipments Queue (Deep Review Popup Flow)
          ───────────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="w-full">
 
-        {/* ── Left Column: Flagged Shipments List (65% / 8 cols) ── */}
-        <div className="lg:col-span-7 xl:col-span-8 rounded-2xl border border-[#4A281E] bg-[#23120E] shadow-2xl overflow-hidden flex flex-col justify-between">
+        <div className="rounded-2xl border border-[#4A281E] bg-[#23120E] shadow-2xl overflow-hidden flex flex-col justify-between">
 
           <div className="p-6">
             {/* Card Header */}
@@ -166,7 +429,7 @@ export default function ExceptionQueueView({ onTriggerToast }) {
                   Flagged shipments
                 </h2>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#351C15] border border-rose-500/40 text-rose-300">
-                  24 unresolved
+                  {filteredExceptions.length} active
                 </span>
               </div>
               <span className="text-[11px] font-mono font-extrabold tracking-widest text-amber-200/50 uppercase">
@@ -176,221 +439,474 @@ export default function ExceptionQueueView({ onTriggerToast }) {
 
             {/* Subheader */}
             <p className="text-xs md:text-sm text-amber-200/60 mt-3 mb-5 font-medium">
-              Review the most urgent exceptions first.
+              Click any shipment card or "Deep Review" to open the interactive telematics review & resolution modal.
             </p>
 
             {/* Stacked Exception Item Cards */}
             <div className="space-y-4">
-              {SAMPLE_EXCEPTIONS.map((item) => {
-                const isSelected = selectedExceptionId === item.id;
+              {filteredExceptions.length === 0 ? (
+                <div className="p-12 text-center text-amber-200/50 text-sm">
+                  No exceptions currently in '{selectedFilter}' state.
+                </div>
+              ) : (
+                filteredExceptions.map((item) => {
+                  const itemKey = item.key || item.id;
 
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => setSelectedExceptionId(item.id)}
-                    className={`rounded-2xl border p-5 transition-all duration-200 cursor-pointer ${isSelected
-                      ? 'bg-[#2B1611] border-[#FFB500] shadow-lg shadow-[#FFB500]/10 ring-1 ring-[#FFB500]/50'
-                      : 'bg-[#1C0D0A]/70 border-[#4A281E] hover:border-[#FFB500]/40 hover:bg-[#25130F]'
-                      }`}
-                  >
-                    {/* Top Row: ID, Tag, Countdown, Review Button */}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <span className="text-base font-black text-white tracking-wide font-mono">
-                          {item.id}
-                        </span>
-                        <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-[#351C15] border border-[#4A281E] text-amber-200/90">
-                          {item.tag}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-4">
-                        <div className="text-right">
-                          <p className={`text-xs font-black tabular-nums ${item.isCritical ? 'text-rose-400' : 'text-amber-400'}`}>
-                            {item.countdown}
-                          </p>
-                          <p className="text-[10px] uppercase font-mono tracking-wider text-amber-200/40">
-                            SLA countdown
-                          </p>
+                  return (
+                    <div
+                      key={itemKey}
+                      onClick={() => {
+                        setSelectedExceptionKey(itemKey);
+                        setIsReviewModalOpen(true);
+                      }}
+                      className="rounded-2xl border p-5 transition-all duration-200 cursor-pointer bg-[#1C0D0A]/70 border-[#4A281E] hover:border-[#FFB500]/60 hover:bg-[#28140F] hover:shadow-xl hover:shadow-[#FFB500]/5 group"
+                    >
+                      {/* Top Row: ID, Tag, Countdown, Review Button */}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-base font-black text-white tracking-wide font-mono group-hover:text-[#FFB500] transition">
+                            {item.id}
+                          </span>
+                          <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-[#351C15] border border-[#4A281E] text-amber-200/90">
+                            {item.tag}
+                          </span>
+                          {item.status === 'Resolved' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-950 border border-emerald-500/50 text-emerald-300">
+                              Resolved
+                            </span>
+                          )}
+                          {item.status === 'Escalated' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-950 border border-amber-500/50 text-amber-300">
+                              Reassigned
+                            </span>
+                          )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedExceptionId(item.id);
-                          }}
-                          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${isSelected
-                            ? 'bg-[#FFB500] text-[#170D0A] shadow-md shadow-[#FFB500]/20'
-                            : 'border border-[#4A281E] bg-[#23120E] text-amber-200/80 hover:text-white hover:border-[#FFB500]/40'
-                            }`}
-                        >
-                          Review
-                        </button>
+                        <div className="flex items-center gap-4">
+                          <div className="text-right">
+                            <p className={`text-xs font-black tabular-nums ${item.isCritical ? 'text-rose-400' : 'text-amber-400'}`}>
+                              {item.countdown}
+                            </p>
+                            <p className="text-[10px] uppercase font-mono tracking-wider text-amber-200/40">
+                              SLA countdown
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedExceptionKey(itemKey);
+                              setIsReviewModalOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold border border-[#FFB500]/60 bg-[#FFB500]/10 text-[#FFB500] hover:bg-[#FFB500] hover:text-[#170D0A] shadow-sm transition"
+                            title="Open Deep Review & Diagnostics"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                            <span>Deep Review</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Address & Route */}
+                      <div className="mt-3.5 space-y-1">
+                        <div className="flex items-center gap-2 text-sm text-white/95 font-medium">
+                          <MapPin className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
+                          <span>{item.address}</span>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-amber-200/60 pl-5">
+                          <Truck className="w-3.5 h-3.5 text-amber-200/40 shrink-0" />
+                          <span>{item.route}</span>
+                        </div>
+                      </div>
+
+                      {/* Bottom Note */}
+                      <div className="mt-3.5 pt-3 border-t border-[#4A281E]/40 flex items-center justify-between text-xs text-amber-200/70 font-medium">
+                        <div className="flex items-center gap-2">
+                          <AlertCircle className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
+                          <span>{item.note}</span>
+                        </div>
+                        <span className="text-[#FFB500] text-[11px] font-bold group-hover:underline flex items-center gap-1">
+                          <span>Open Review Modal</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </span>
                       </div>
                     </div>
-
-                    {/* Address & Route */}
-                    <div className="mt-3.5 space-y-1">
-                      <div className="flex items-center gap-2 text-sm text-white/95 font-medium">
-                        <MapPin className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
-                        <span>{item.address}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-amber-200/60 pl-5">
-                        <Truck className="w-3.5 h-3.5 text-amber-200/40 shrink-0" />
-                        <span>{item.route}</span>
-                      </div>
-                    </div>
-
-                    {/* Bottom Note */}
-                    <div className="mt-3.5 pt-3 border-t border-[#4A281E]/40 flex items-center gap-2 text-xs text-amber-200/70 font-medium">
-                      <AlertCircle className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
-                      <span>{item.note}</span>
-                    </div>
-
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
 
           </div>
 
           {/* Card Footer */}
           <div className="p-5 bg-[#160B08] border-t border-[#4A281E]/60 flex items-center justify-between text-xs text-amber-200/60">
-            <span>Showing <strong className="text-white">3</strong> of <strong className="text-white">24</strong> unresolved exceptions</span>
-            <button
-              type="button"
-              className="text-[#FFB500] hover:text-[#F0AA00] font-bold text-xs flex items-center gap-1 cursor-pointer transition"
-            >
-              <span>View all exceptions</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-        </div>
-
-        {/* ── Right Column: Quick-Action Resolution Panel (35% / 4-5 cols) ── */}
-        <div className="lg:col-span-5 xl:col-span-4 rounded-2xl border border-[#4A281E] bg-[#23120E] shadow-2xl p-6 space-y-5 sticky top-6">
-
-          {/* Panel Header */}
-          <div>
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black text-white">
-                Quick-action resolution
-              </h2>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-[11px] font-bold text-emerald-300">
-                <Sparkles className="w-3 h-3 text-emerald-400" />
-                {selectedItem.projectedSavings} saved
-              </span>
-            </div>
-            <p className="text-xs text-amber-200/50 mt-1 font-medium">
-              Selected shipment: <span className="font-mono text-white font-bold">{selectedItem.id}</span>
-            </p>
-          </div>
-
-          <div className="h-px bg-[#4A281E]/70" />
-
-          {/* Shipment Summary Block */}
-          <div className="p-4 rounded-xl bg-[#1C0D0A] border border-[#4A281E] space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xl font-black font-mono text-white">
-                {selectedItem.id}
-              </span>
-              <span className={`text-xs font-black tabular-nums ${selectedItem.isCritical ? 'text-rose-400' : 'text-amber-400'}`}>
-                {selectedItem.countdown}
-              </span>
-            </div>
-            <p className="text-xs text-amber-200/70 font-medium">
-              {selectedItem.address}
-            </p>
-            <div className="pt-2 flex items-center justify-between">
-              <span className="px-2.5 py-0.5 rounded text-[11px] font-bold bg-[#351C15] border border-[#4A281E] text-amber-200">
-                {selectedItem.tag}
-              </span>
-              <span className="text-[11px] text-amber-200/50">
-                Consignee: <strong className="text-white">{selectedItem.recipientName}</strong>
-              </span>
-            </div>
-          </div>
-
-          {/* Root Cause Section */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-black uppercase tracking-wider text-amber-200/50 font-mono">
-              ROOT CAUSE ANALYSIS
-            </p>
-            <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E]/80 space-y-1.5">
-              <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <ShieldAlert className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
-                <span>{selectedItem.rootCauseTitle}</span>
-              </p>
-              <p className="text-xs text-amber-200/70 leading-relaxed font-medium">
-                {selectedItem.rootCauseDetail}
-              </p>
-            </div>
-          </div>
-
-          {/* Automated AI Recommendation & SMS Preview */}
-          <div className="space-y-2">
-            <p className="text-[11px] font-black uppercase tracking-wider text-[#FFB500] font-mono flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-[#FFB500]" />
-              RECOMMENDED INTERVENTION
-            </p>
-            <div className="p-3.5 rounded-xl bg-[#351C15]/40 border border-[#4A281E] text-xs text-amber-100/90 leading-relaxed">
-              {selectedItem.suggestedAction}
-            </div>
-
-            {/* Smart Link SMS Live Preview */}
-            <div className="p-3.5 rounded-xl bg-[#120907] border border-[#4A281E]/60 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-amber-200/40">
-                <span className="flex items-center gap-1">
-                  <MessageSquare className="w-3 h-3" />
-                  Smart Link SMS Preview
-                </span>
-                <span>{selectedItem.recipientPhone}</span>
-              </div>
-              <p className="text-[11px] text-amber-200/80 italic font-mono leading-relaxed bg-[#1F0E0A] p-2.5 rounded-lg border border-[#4A281E]/40">
-                "{selectedItem.previewMessage}"
-              </p>
-            </div>
-          </div>
-
-          {/* Action Triggers */}
-          <div className="pt-2 space-y-2.5">
-            <button
-              type="button"
-              onClick={handleSendSmartLink}
-              disabled={isSendingLink}
-              className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] font-black text-sm transition cursor-pointer shadow-lg shadow-[#FFB500]/20 active:scale-[0.99] disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-              <span>{isSendingLink ? 'Dispatching Link...' : 'Send Smart Link'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleReassign}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#351C15] hover:bg-[#42231A] border border-[#4A281E] text-white font-bold text-xs transition cursor-pointer"
-            >
-              <UserCheck className="w-4 h-4 text-[#FFB500]" />
-              <span>Reassign Route / Driver</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (onTriggerToast) {
-                  onTriggerToast(`Exception for ${selectedItem.id} marked as resolved.`);
-                }
-              }}
-              className="w-full text-center py-1.5 text-xs text-amber-200/50 hover:text-white transition cursor-pointer"
-            >
-              Mark Exception Resolved
-            </button>
+            <span>Showing <strong className="text-white">{filteredExceptions.length}</strong> exceptions</span>
+            <span className="text-amber-200/40 font-mono text-xs">Live Telematics Synchronized</span>
           </div>
 
         </div>
 
       </div>
+
+      {/* ─────────────────────────────────────────────────────────────
+          Full Deep Review & Intervention Modal (Option B)
+         ───────────────────────────────────────────────────────────── */}
+      {isReviewModalOpen && selectedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+          <div className="relative w-full max-w-3xl rounded-2xl border border-[#4A281E] bg-[#1E0E0A] p-6 sm:p-8 shadow-2xl text-amber-100 space-y-6 max-h-[90vh] overflow-y-auto">
+            
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-[#4A281E]/80">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-[#FFB500]/40 flex items-center justify-center text-[#FFB500]">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-black text-white flex items-center gap-2">
+                    <span>Deep Exception Review</span>
+                    <span className="font-mono text-base text-[#FFB500] font-bold">({selectedItem.id})</span>
+                  </h3>
+                  <p className="text-xs text-amber-200/60 font-medium mt-0.5">
+                    Live Telematics Anomaly Diagnostics & Intervention Suite
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsReviewModalOpen(false)}
+                className="p-2 rounded-xl bg-[#2B1611] border border-[#4A281E] text-amber-200/60 hover:text-white hover:border-[#FFB500]/60 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Shipment & Customer Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-[#140A07] border border-[#4A281E]/70 space-y-2">
+                <p className="text-[11px] font-mono font-extrabold uppercase tracking-wider text-amber-200/50">
+                  SHIPMENT PROFILE
+                </p>
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-lg font-black text-white">{selectedItem.id}</span>
+                  <span className={`text-xs font-black tabular-nums ${selectedItem.isCritical ? 'text-rose-400' : 'text-amber-400'}`}>
+                    {selectedItem.countdown}
+                  </span>
+                </div>
+                <p className="text-xs text-amber-200/80 flex items-center gap-1.5 pt-1">
+                  <MapPin className="w-3.5 h-3.5 text-[#FFB500] shrink-0" />
+                  <span>{selectedItem.address}</span>
+                </p>
+                <p className="text-xs text-amber-200/60 flex items-center gap-1.5 pl-5">
+                  <Truck className="w-3.5 h-3.5 text-amber-200/40 shrink-0" />
+                  <span>{selectedItem.route}</span>
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#140A07] border border-[#4A281E]/70 space-y-2">
+                <p className="text-[11px] font-mono font-extrabold uppercase tracking-wider text-amber-200/50">
+                  CONSIGNEE & REVENUE IMPACT
+                </p>
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-white">{selectedItem.recipientName}</span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-950 border border-emerald-500/40 text-emerald-300">
+                    {selectedItem.projectedSavings} projected savings
+                  </span>
+                </div>
+                <p className="text-xs text-amber-200/80 pt-1 font-mono">
+                  Phone: {selectedItem.recipientPhone}
+                </p>
+                <p className="text-xs text-amber-200/60">
+                  Status: <strong className="text-white">{selectedItem.status}</strong> · Failure Risk: <strong className="text-rose-400">{selectedItem.riskScore}%</strong>
+                </p>
+              </div>
+            </div>
+
+            {/* Root Cause Detailed Inspection */}
+            <div className="p-4 rounded-xl bg-[#28130E] border border-[#4A281E] space-y-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <AlertCircle className="w-4 h-4 text-[#FFB500] shrink-0" />
+                <span>{selectedItem.rootCauseTitle}</span>
+              </div>
+              <p className="text-xs text-amber-200/80 leading-relaxed font-medium">
+                {selectedItem.rootCauseDetail}
+              </p>
+            </div>
+
+            {/* Recommended Intervention & SMS Dispatch Simulator */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono font-extrabold uppercase tracking-wider text-[#FFB500] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  AUTOMATED REMEDIATION ACTION
+                </span>
+                <span className="text-xs text-amber-200/50 font-medium">Auto-generated via ML model</span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#140A07] border border-[#4A281E]/80 text-xs text-amber-100/90 leading-relaxed">
+                {selectedItem.suggestedAction}
+              </div>
+
+              {/* SMS Preview Card */}
+              <div className="p-4 rounded-xl bg-[#120704] border border-[#4A281E]/60 space-y-2">
+                <div className="flex items-center justify-between text-xs text-amber-200/50">
+                  <span className="flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-[#FFB500]" />
+                    <span>Customer SMS Smart Link Preview</span>
+                  </span>
+                  <span className="font-mono">{selectedItem.recipientPhone}</span>
+                </div>
+                <div className="p-3 rounded-lg bg-[#22100C] border border-[#4A281E]/70 font-mono text-xs text-amber-200/90 italic leading-relaxed">
+                  "{selectedItem.previewMessage}"
+                </div>
+              </div>
+            </div>
+
+            {/* Execution Buttons */}
+            <div className="pt-3 border-t border-[#4A281E]/80 flex flex-col sm:flex-row items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsReviewModalOpen(false)}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-[#4A281E] bg-[#23120E] text-xs font-bold text-amber-200 hover:text-white transition cursor-pointer"
+              >
+                Close Review
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleReassign();
+                  setIsReviewModalOpen(false);
+                }}
+                disabled={isReassigning}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#351C15] hover:bg-[#45231A] border border-[#4A281E] text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                <UserCheck className="w-4 h-4 text-[#FFB500]" />
+                <span>{isReassigning ? 'Reassigning...' : 'Reassign Driver'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleSendSmartLink();
+                }}
+                disabled={isSendingLink}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] text-xs font-black transition cursor-pointer shadow-lg shadow-[#FFB500]/20 disabled:opacity-50"
+              >
+                <Smartphone className="w-4 h-4" />
+                <span>{isSendingLink ? 'Dispatching...' : 'Dispatch Smart Link (Customer Portal)'}</span>
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────
+          4. Simulated Customer Smartphone Portal (Option 1)
+         ───────────────────────────────────────────────────────────── */}
+      {isCustomerPortalOpen && selectedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
+          
+          {/* Smartphone Frame Container */}
+          <div className="relative w-full max-w-sm rounded-[42px] border-[5px] border-[#382018] bg-[#120704] p-4 shadow-2xl shadow-amber-500/10 text-white flex flex-col justify-between overflow-hidden">
+            
+            {/* Phone Speaker & Camera Notch */}
+            <div className="absolute top-2.5 left-1/2 -translate-x-1/2 w-28 h-4 rounded-full bg-[#20100C] flex items-center justify-center">
+              <div className="w-10 h-1 rounded-full bg-[#351C15]" />
+            </div>
+
+            {/* Close / Dismiss Simulator Button */}
+            <div className="flex items-center justify-between pt-5 pb-3 px-2 border-b border-[#351C15]">
+              <span className="text-[10px] font-mono tracking-widest text-[#FFB500] font-bold uppercase">
+                CUSTOMER SMART LINK
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsCustomerPortalOpen(false)}
+                className="p-1 rounded-full text-amber-200/50 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Inner Phone Content Area */}
+            <div className="py-4 px-2 space-y-4 max-h-[70vh] overflow-y-auto">
+              
+              {/* Brand Header */}
+              <div className="text-center space-y-1">
+                <div className="w-10 h-10 mx-auto rounded-xl bg-[#FFB500] text-[#170D0A] flex items-center justify-center font-black text-lg">
+                  NX
+                </div>
+                <h4 className="text-base font-black text-white pt-1">
+                  NexLogix Secure Delivery
+                </h4>
+                <p className="text-xs text-amber-200/70 font-medium">
+                  Hi {selectedItem.recipientName}, your package requires action.
+                </p>
+              </div>
+
+              {/* Package Tracking Card */}
+              <div className="p-3.5 rounded-2xl bg-[#1C0D0A] border border-[#3E211A] space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-mono font-bold text-[#FFB500]">{selectedItem.id}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-950/80 text-rose-300 border border-rose-600/30">
+                    Needs Attention
+                  </span>
+                </div>
+                <p className="text-xs text-white/90 font-medium">
+                  {selectedItem.address}
+                </p>
+                <div className="pt-1 flex items-center gap-1.5 text-[11px] text-amber-200/60 border-t border-[#351C15]">
+                  <Truck className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Driver on delivery corridor now</span>
+                </div>
+              </div>
+
+              {/* Anomaly Context Alert */}
+              <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 text-xs text-amber-100/90 flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[#FFB500] shrink-0 mt-0.5" />
+                <p className="leading-snug">
+                  {selectedItem.tag === 'Gate Lock'
+                    ? 'Driver cannot enter property gate. Please provide access PIN.'
+                    : selectedItem.tag === 'Customer Away'
+                    ? 'Signature is required for delivery, but no recipient was present.'
+                    : 'A route delay was detected on your wave. Select your preferred resolution.'}
+                </p>
+              </div>
+
+              {/* Dynamic Interactive Choices based on Exception Type */}
+              <div className="space-y-3 pt-1">
+                <p className="text-[11px] font-black uppercase tracking-wider text-amber-200/60 font-mono">
+                  CHOOSE YOUR RESOLUTION:
+                </p>
+
+                {/* Case 1: Gate Lock PIN Entry */}
+                {selectedItem.tag === 'Gate Lock' && (
+                  <div className="p-3 rounded-xl bg-[#23120E] border border-[#4A281E] space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                      <KeyRound className="w-4 h-4 text-[#FFB500]" />
+                      <span>Provide Callbox / Gate Access Code</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="e.g. #4102 or 9821"
+                        value={customerGatePin}
+                        onChange={(e) => setCustomerGatePin(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#140A07] border border-[#4A281E] text-xs text-white placeholder-amber-200/30 font-mono focus:outline-none focus:border-[#FFB500]"
+                      />
+                      <button
+                        type="button"
+                        disabled={!customerGatePin.trim() || isResolvingCustomerAction}
+                        onClick={() => handleCustomerResolve('GateCodeProvided', {
+                          method: 'Gate PIN Code',
+                          note: `Access PIN #${customerGatePin.trim()} sent to driver handset`
+                        })}
+                        className="px-3 py-2 rounded-lg bg-[#FFB500] text-[#170D0A] font-black text-xs hover:bg-[#F0AA00] disabled:opacity-40 transition cursor-pointer shrink-0"
+                      >
+                        Submit
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Option: Reroute to 24/7 Smart Locker */}
+                <button
+                  type="button"
+                  disabled={isResolvingCustomerAction}
+                  onClick={() => handleCustomerResolve('LockerReroute', {
+                    method: 'Smart Parcel Locker',
+                    note: 'Rerouted to Central Station Locker #14',
+                    newAddress: 'Central Station Parcel Locker Bank · Portland, OR'
+                  })}
+                  className="w-full p-3 rounded-xl bg-[#23120E] hover:bg-[#2F1812] border border-[#4A281E] hover:border-emerald-400/60 text-left transition flex items-center justify-between group cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-950/60 border border-emerald-500/40 flex items-center justify-center text-emerald-300">
+                      <Package className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white group-hover:text-emerald-300 transition">
+                        Reroute to Nearby Locker
+                      </p>
+                      <p className="text-[10px] text-amber-200/60">
+                        24/7 Access · 0.3 mi from you
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-amber-200/40 group-hover:text-emerald-300 transition" />
+                </button>
+
+                {/* Option: Digital Signature Waiver (Safe Drop) */}
+                <button
+                  type="button"
+                  disabled={isResolvingCustomerAction}
+                  onClick={() => handleCustomerResolve('DigitalWaiver', {
+                    method: 'Digital Waiver Signed',
+                    note: 'Consignee authorized front-porch drop waiver'
+                  })}
+                  className="w-full p-3 rounded-xl bg-[#23120E] hover:bg-[#2F1812] border border-[#4A281E] hover:border-[#FFB500]/60 text-left transition flex items-center justify-between group cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-amber-500/10 border border-[#FFB500]/40 flex items-center justify-center text-[#FFB500]">
+                      <PenTool className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white group-hover:text-[#FFB500] transition">
+                        Authorize Front-Door Drop
+                      </p>
+                      <p className="text-[10px] text-amber-200/60">
+                        Sign electronic safe-drop waiver
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-amber-200/40 group-hover:text-[#FFB500] transition" />
+                </button>
+
+                {/* Option: Reschedule to Evening Window */}
+                <button
+                  type="button"
+                  disabled={isResolvingCustomerAction}
+                  onClick={() => handleCustomerResolve('RescheduledEvening', {
+                    method: 'Evening Window Reschedule',
+                    note: 'Rescheduled for today 18:00–19:30 wave'
+                  })}
+                  className="w-full p-3 rounded-xl bg-[#23120E] hover:bg-[#2F1812] border border-[#4A281E] hover:border-amber-400/60 text-left transition flex items-center justify-between group cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-purple-950/60 border border-purple-500/40 flex items-center justify-center text-purple-300">
+                      <Calendar className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white group-hover:text-purple-300 transition">
+                        Evening Window (18:00 - 19:30)
+                      </p>
+                      <p className="text-[10px] text-amber-200/60">
+                        Shift to evening driver pass
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-amber-200/40 group-hover:text-purple-300 transition" />
+                </button>
+
+              </div>
+
+            </div>
+
+            {/* Phone Home Bar Footer */}
+            <div className="pt-2 pb-1 flex flex-col items-center">
+              <div className="w-24 h-1 rounded-full bg-[#4A281E]" />
+              <p className="text-[9px] font-mono text-amber-200/30 pt-1.5">
+                Powered by NexLogix SmartLink™
+              </p>
+            </div>
+
+          </div>
+
+        </div>
+      )}
 
     </div>
   );

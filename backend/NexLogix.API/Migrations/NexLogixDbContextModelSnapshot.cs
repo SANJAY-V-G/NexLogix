@@ -90,6 +90,75 @@ namespace NexLogix.API.Migrations
                     b.ToTable("DeliveryExceptions");
                 });
 
+            modelBuilder.Entity("NexLogix.API.Models.DeliveryRoute", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("DriverName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<int>("HubId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RouteCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<int>("TotalStops")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HubId");
+
+                    b.ToTable("DeliveryRoutes");
+                });
+
+            modelBuilder.Entity("NexLogix.API.Models.Hub", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Location")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("varchar(150)");
+
+                    b.Property<int>("TotalBays")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("Hubs");
+                });
+
             modelBuilder.Entity("NexLogix.API.Models.Shipment", b =>
                 {
                     b.Property<int>("Id")
@@ -112,6 +181,9 @@ namespace NexLogix.API.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("varchar(255)");
 
+                    b.Property<int?>("HubId")
+                        .HasColumnType("int");
+
                     b.Property<string>("OriginAddress")
                         .HasMaxLength(255)
                         .HasColumnType("varchar(255)");
@@ -122,6 +194,9 @@ namespace NexLogix.API.Migrations
 
                     b.Property<double?>("RiskScore")
                         .HasColumnType("double");
+
+                    b.Property<int?>("RouteId")
+                        .HasColumnType("int");
 
                     b.Property<DateTime>("ScheduledDelivery")
                         .HasColumnType("datetime(6)");
@@ -144,6 +219,10 @@ namespace NexLogix.API.Migrations
                     b.HasIndex("AssignedUserId");
 
                     b.HasIndex("CustomerId");
+
+                    b.HasIndex("HubId");
+
+                    b.HasIndex("RouteId");
 
                     b.HasIndex("TrackingNumber")
                         .IsUnique();
@@ -205,6 +284,17 @@ namespace NexLogix.API.Migrations
                     b.Navigation("Shipment");
                 });
 
+            modelBuilder.Entity("NexLogix.API.Models.DeliveryRoute", b =>
+                {
+                    b.HasOne("NexLogix.API.Models.Hub", "Hub")
+                        .WithMany("Routes")
+                        .HasForeignKey("HubId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Hub");
+                });
+
             modelBuilder.Entity("NexLogix.API.Models.Shipment", b =>
                 {
                     b.HasOne("NexLogix.API.Models.User", "AssignedUser")
@@ -218,13 +308,39 @@ namespace NexLogix.API.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("NexLogix.API.Models.Hub", "Hub")
+                        .WithMany("Shipments")
+                        .HasForeignKey("HubId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("NexLogix.API.Models.DeliveryRoute", "Route")
+                        .WithMany("Shipments")
+                        .HasForeignKey("RouteId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("AssignedUser");
 
                     b.Navigation("Customer");
+
+                    b.Navigation("Hub");
+
+                    b.Navigation("Route");
                 });
 
             modelBuilder.Entity("NexLogix.API.Models.Customer", b =>
                 {
+                    b.Navigation("Shipments");
+                });
+
+            modelBuilder.Entity("NexLogix.API.Models.DeliveryRoute", b =>
+                {
+                    b.Navigation("Shipments");
+                });
+
+            modelBuilder.Entity("NexLogix.API.Models.Hub", b =>
+                {
+                    b.Navigation("Routes");
+
                     b.Navigation("Shipments");
                 });
 

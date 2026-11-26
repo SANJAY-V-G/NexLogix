@@ -18,13 +18,17 @@ public class ShipmentService : IShipmentService
     {
         var query = _db.Shipments
             .Include(s => s.Customer)
+            .Include(s => s.Hub)
+            .Include(s => s.Route)
             .AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(s => s.Status == status);
 
         if (!string.IsNullOrWhiteSpace(hub))
-            query = query.Where(s => s.OriginAddress != null && s.OriginAddress.Contains(hub));
+            query = query.Where(s => 
+                (s.Hub != null && s.Hub.Name.Contains(hub)) ||
+                (s.OriginAddress != null && s.OriginAddress.Contains(hub)));
 
         return await query
             .OrderByDescending(s => s.RiskScore)
@@ -39,6 +43,8 @@ public class ShipmentService : IShipmentService
     {
         var shipment = await _db.Shipments
             .Include(s => s.Customer)
+            .Include(s => s.Hub)
+            .Include(s => s.Route)
             .FirstOrDefaultAsync(s => s.Id == id)
             ?? throw new KeyNotFoundException($"Shipment {id} not found.");
 
@@ -55,6 +61,8 @@ public class ShipmentService : IShipmentService
             DestinationAddress = dto.DestinationAddress,
             WeightKg           = dto.WeightKg,
             CustomerId         = dto.CustomerId,
+            HubId              = dto.HubId,
+            RouteId            = dto.RouteId,
             AssignedUserId     = userId,
             Status             = "Pending"
         };
@@ -82,6 +90,8 @@ public class ShipmentService : IShipmentService
         s.Id, s.TrackingNumber, s.Status, s.ScheduledDelivery,
         s.ActualDelivery, s.OriginAddress, s.DestinationAddress,
         s.WeightKg, s.RiskScore, s.RiskLevel,
-        s.CustomerId, s.Customer?.Name ?? string.Empty
+        s.CustomerId, s.Customer?.Name ?? string.Empty,
+        s.HubId, s.Hub?.Name,
+        s.RouteId, s.Route?.RouteCode, s.Route?.DriverName
     );
 }

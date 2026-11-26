@@ -43,6 +43,16 @@ public class Shipment
     [ForeignKey(nameof(AssignedUserId))]
     public User? AssignedUser { get; set; }
 
+    // Foreign key to Hub (optional/nullable for backwards compatibility)
+    public int? HubId { get; set; }
+    [ForeignKey(nameof(HubId))]
+    public Hub? Hub { get; set; }
+
+    // Foreign key to Route (optional/nullable)
+    public int? RouteId { get; set; }
+    [ForeignKey(nameof(RouteId))]
+    public DeliveryRoute? Route { get; set; }
+
     // Navigation
     public ICollection<DeliveryException> Exceptions { get; set; } = new List<DeliveryException>();
 }

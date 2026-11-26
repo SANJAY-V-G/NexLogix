@@ -12,7 +12,12 @@ public record ShipmentDto(
     double?  RiskScore,
     string?  RiskLevel,
     int      CustomerId,
-    string   CustomerName
+    string   CustomerName,
+    int?     HubId = null,
+    string?  HubName = null,
+    int?     RouteId = null,
+    string?  RouteCode = null,
+    string?  DriverName = null
 );
 
 public record CreateShipmentDto(
@@ -21,5 +26,7 @@ public record CreateShipmentDto(
     string?  OriginAddress,
     string?  DestinationAddress,
     double?  WeightKg,
-    int      CustomerId
+    int      CustomerId,
+    int?     HubId = null,
+    int?     RouteId = null
 );
