@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using NexLogix.API.Data;
 using NexLogix.API.Models;
+using NexLogix.API.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace NexLogix.API.Controllers;
@@ -12,10 +13,12 @@ namespace NexLogix.API.Controllers;
 public class ExceptionsController : ControllerBase
 {
     private readonly NexLogixDbContext _db;
+    private readonly IEmailService _emailService;
 
-    public ExceptionsController(NexLogixDbContext db)
+    public ExceptionsController(NexLogixDbContext db, IEmailService emailService)
     {
         _db = db;
+        _emailService = emailService;
     }
 
     /// <summary>Get all delivery exceptions, optionally filtered by status.</summary>
@@ -129,6 +132,58 @@ public class ExceptionsController : ControllerBase
         });
     }
 
+    /// <summary>Send real Smart Link notification email to the consignee via Gmail SMTP.</summary>
+    [HttpPost("{id:int}/send-email")]
+    public async Task<IActionResult> SendEmail(int id, [FromBody] SendEmailDto? dto)
+    {
+        var exception = await _db.DeliveryExceptions
+            .Include(e => e.Shipment)
+                .ThenInclude(s => s.Customer)
+            .FirstOrDefaultAsync(e => e.Id == id);
+
+        if (exception is null) return NotFound(new { message = $"Exception {id} not found." });
+
+        var s = exception.Shipment;
+        var c = s?.Customer;
+
+        var recipientEmail = dto?.RecipientEmail ?? c?.Email ?? "customer@example.com";
+        var recipientName  = c?.Name ?? "Valued Customer";
+        var trackingNumber = s?.TrackingNumber ?? $"NLX-{exception.ShipmentId}";
+        var smartLinkUrl   = dto?.SmartLinkUrl ?? $"http://localhost:5173/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
+
+        try
+        {
+            await _emailService.SendSmartLinkEmailAsync(
+                recipientEmail,
+                recipientName,
+                trackingNumber,
+                exception.ExceptionType,
+                exception.Description ?? "Delivery window risk detected on corridor wave.",
+                smartLinkUrl
+            );
+
+            return Ok(new
+            {
+                success = true,
+                message = $"Smart Link email successfully dispatched to {recipientEmail}.",
+                recipientEmail,
+                recipientName,
+                trackingNumber,
+                smartLinkUrl,
+                dispatchedAt = DateTime.UtcNow
+            });
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, new
+            {
+                success = false,
+                message = $"SMTP Email Dispatch failed: {ex.Message}. Check Gmail App Password settings.",
+                recipientEmail
+            });
+        }
+    }
+
     /// <summary>Reassign exception shipment to another route.</summary>
     [HttpPatch("{id:int}/reassign")]
     public async Task<IActionResult> Reassign(int id, [FromBody] ReassignRouteDto? dto)
@@ -154,4 +209,5 @@ public class ExceptionsController : ControllerBase
 }
 
 public record ResolveExceptionDto(string? ResolutionMethod, string? CustomerNote, string? NewAddress);
+public record SendEmailDto(string? RecipientEmail, string? SmartLinkUrl);
 public record ReassignRouteDto(string? TargetRoute);

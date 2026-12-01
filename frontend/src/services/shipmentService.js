@@ -103,6 +103,25 @@ export async function reassignException(token, exceptionId, targetRoute = 'Termi
 }
 
 /**
+ * Send real Smart Link notification email to the customer via backend SMTP.
+ * @param {string} token
+ * @param {number} exceptionId
+ * @param {object} payload - { recipientEmail, smartLinkUrl }
+ */
+export async function sendExceptionEmail(token, exceptionId, payload = {}) {
+  const response = await fetch(`${API_BASE}/api/exceptions/${exceptionId}/send-email`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody.message || 'Failed to dispatch email.');
+  }
+  return response.json();
+}
+
+/**
  * Commit counterfactual route simulation and push to driver app.
  * @param {string} token
  * @param {object} payload
@@ -128,4 +147,102 @@ export async function getDeliveryRiskPrediction(token, shipmentId) {
   });
   if (!response.ok) throw new Error('Prediction service unavailable.');
   return response.json(); // { shipmentId, riskScore, riskLevel, factors }
+}
+
+/**
+ * Fetch live Delivery Cost Intelligence & ROI metrics from MySQL.
+ * @param {string} token
+ * @param {string} period - '30d' | 'quarter' | 'ytd' | 'all'
+ */
+export async function getAnalyticsRoi(token, period = '30d') {
+  const response = await fetch(`${API_BASE}/api/analytics/roi?period=${encodeURIComponent(period)}`, {
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to load ROI analytics.');
+  return response.json();
+}
+
+/**
+ * Download Executive ROI & Cost Intelligence CSV report from backend.
+ * @param {string} token
+ * @param {string} period
+ */
+export async function exportAnalyticsReport(token, period = '30d') {
+  const response = await fetch(`${API_BASE}/api/analytics/export?period=${encodeURIComponent(period)}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!response.ok) throw new Error('Failed to export ROI report.');
+  const blob = await response.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `nexlogix-roi-report-${period}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+/**
+ * Fetch all hubs from MySQL.
+ * @param {string} token
+ */
+export async function getHubs(token) {
+  const response = await fetch(`${API_BASE}/api/hubs`, {
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to fetch hubs.');
+  return response.json();
+}
+
+/**
+ * Fetch live hub-specific telematics, heatmap, and delay feed from MySQL.
+ * @param {string} token
+ * @param {number|null} hubId
+ */
+export async function getHubTelematics(token, hubId = null) {
+  const url = hubId && hubId > 0
+    ? `${API_BASE}/api/hubs/telematics?hubId=${encodeURIComponent(hubId)}`
+    : `${API_BASE}/api/hubs/telematics`;
+  const response = await fetch(url, {
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to load hub telematics.');
+  return response.json();
+}
+
+/**
+ * Dispatch driver pre-alert and shift delivery windows (+45m) in MySQL.
+ * @param {string} token
+ * @param {number|null} hubId
+ */
+export async function preAlertHubDrivers(token, hubId = null) {
+  const url = hubId && hubId > 0
+    ? `${API_BASE}/api/hubs/pre-alert?hubId=${encodeURIComponent(hubId)}`
+    : `${API_BASE}/api/hubs/pre-alert`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to dispatch driver pre-alert.');
+  return response.json();
+}
+
+/**
+ * Reassign congested bay traffic to standby bay in MySQL.
+ * @param {string} token
+ * @param {number|null} hubId
+ */
+export async function reassignHubBay(token, hubId = null) {
+  const url = hubId && hubId > 0
+    ? `${API_BASE}/api/hubs/reassign-bay?hubId=${encodeURIComponent(hubId)}`
+    : `${API_BASE}/api/hubs/reassign-bay`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!response.ok) throw new Error('Failed to reassign loading bay.');
+  return response.json();
 }

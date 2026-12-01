@@ -59,6 +59,7 @@ builder.Services.AddCors(options =>
 // ─────────────────────────────────────────────
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IShipmentService, ShipmentService>();
+builder.Services.AddScoped<IEmailService, EmailService>();
 
 // HttpClient for calling the Python ML (FastAPI) service
 builder.Services.AddHttpClient("MLService", client =>
