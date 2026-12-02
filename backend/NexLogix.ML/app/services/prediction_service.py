@@ -53,13 +53,14 @@ def predict_risk(
         risk_score = min(risk_score, 1.0)
         confidence = 0.65  # fixed low confidence for heuristic
 
-    # Classify
-    if risk_score >= 0.7:
-        risk_level = "High"
-    elif risk_score >= 0.4:
-        risk_level = "Medium"
+    # Classify using NexLogix dashboard terminology (Stable | Moderate | Critical)
+    risk_score_pct = round(risk_score * 100.0, 1)
+    if risk_score >= 0.70:
+        risk_level = "Critical"
+    elif risk_score >= 0.45:
+        risk_level = "Moderate"
     else:
-        risk_level = "Low"
+        risk_level = "Stable"
 
     # Factor attribution (heuristic explanation)
     top_factors = []
@@ -76,6 +77,7 @@ def predict_risk(
 
     return {
         "risk_score":  risk_score,
+        "risk_score_pct": risk_score_pct,
         "risk_level":  risk_level,
         "confidence":  confidence,
         "top_factors": top_factors,

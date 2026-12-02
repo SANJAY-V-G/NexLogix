@@ -246,3 +246,39 @@ export async function reassignHubBay(token, hubId = null) {
   if (!response.ok) throw new Error('Failed to reassign loading bay.');
   return response.json();
 }
+
+/**
+ * Fetch public Smart Link parcel & exception details by tracking number (no login required).
+ * @param {string} trackingNumber
+ */
+export async function getSmartLinkDetails(trackingNumber) {
+  const response = await fetch(
+    `${API_BASE}/api/exceptions/portal/${encodeURIComponent(trackingNumber)}`
+  );
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || 'Parcel tracking number not found.');
+  }
+  return response.json();
+}
+
+/**
+ * Submit customer Smart Link resolution directly to MySQL (no login required).
+ * @param {string} trackingNumber
+ * @param {object} payload - { resolutionMethod, customerNote, newAddress }
+ */
+export async function submitSmartLinkResolution(trackingNumber, payload) {
+  const response = await fetch(
+    `${API_BASE}/api/exceptions/portal/${encodeURIComponent(trackingNumber)}/resolve`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || 'Failed to submit delivery update.');
+  }
+  return response.json();
+}

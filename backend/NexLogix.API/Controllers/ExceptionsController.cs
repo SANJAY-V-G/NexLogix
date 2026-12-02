@@ -149,7 +149,7 @@ public class ExceptionsController : ControllerBase
         var recipientEmail = dto?.RecipientEmail ?? c?.Email ?? "customer@example.com";
         var recipientName  = c?.Name ?? "Valued Customer";
         var trackingNumber = s?.TrackingNumber ?? $"NLX-{exception.ShipmentId}";
-        var smartLinkUrl   = dto?.SmartLinkUrl ?? $"http://localhost:5173/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
+        var smartLinkUrl   = dto?.SmartLinkUrl ?? $"http://localhost:3000/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
 
         try
         {
@@ -205,6 +205,100 @@ public class ExceptionsController : ControllerBase
         await _db.SaveChangesAsync();
 
         return Ok(new { message = $"Shipment reassigned to {targetRoute}.", exception });
+    }
+
+    /// <summary>Public customer Smart Link lookup by tracking number.</summary>
+    [AllowAnonymous]
+    [HttpGet("portal/{trackingNumber}")]
+    public async Task<IActionResult> GetPortalDetails(string trackingNumber)
+    {
+        var normalizedTrack = Uri.UnescapeDataString(trackingNumber).Trim();
+        if (normalizedTrack.StartsWith("#NX-", StringComparison.OrdinalIgnoreCase))
+            normalizedTrack = "NLX-" + normalizedTrack[4..];
+
+        var shipment = await _db.Shipments
+            .Include(s => s.Customer)
+            .Include(s => s.Exceptions)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.TrackingNumber == normalizedTrack);
+
+        if (shipment is null)
+            return NotFound(new { message = $"Tracking number {normalizedTrack} not found." });
+
+        var latestException = shipment.Exceptions
+            .OrderByDescending(e => e.ReportedAt)
+            .FirstOrDefault();
+
+        return Ok(new
+        {
+            trackingNumber = shipment.TrackingNumber,
+            shipmentStatus = shipment.Status,
+            destinationAddress = shipment.DestinationAddress,
+            scheduledDelivery = shipment.ScheduledDelivery,
+            customerName = shipment.Customer?.Name ?? "Valued Customer",
+            exceptionId = latestException?.Id,
+            exceptionType = latestException?.ExceptionType ?? "Delivery Update",
+            exceptionDescription = latestException?.Description ?? "Delivery requires your confirmation.",
+            exceptionStatus = latestException?.Status ?? "Open",
+            resolvedAt = latestException?.ResolvedAt
+        });
+    }
+
+    /// <summary>Public customer Smart Link resolution submission.</summary>
+    [AllowAnonymous]
+    [HttpPost("portal/{trackingNumber}/resolve")]
+    public async Task<IActionResult> ResolveViaPortal(string trackingNumber, [FromBody] ResolveExceptionDto dto)
+    {
+        var normalizedTrack = Uri.UnescapeDataString(trackingNumber).Trim();
+        if (normalizedTrack.StartsWith("#NX-", StringComparison.OrdinalIgnoreCase))
+            normalizedTrack = "NLX-" + normalizedTrack[4..];
+
+        var shipment = await _db.Shipments
+            .Include(s => s.Exceptions)
+            .FirstOrDefaultAsync(s => s.TrackingNumber == normalizedTrack);
+
+        if (shipment is null)
+            return NotFound(new { message = $"Tracking number {normalizedTrack} not found." });
+
+        var exception = shipment.Exceptions
+            .OrderByDescending(e => e.ReportedAt)
+            .FirstOrDefault();
+
+        var resolutionMethod = string.IsNullOrWhiteSpace(dto.ResolutionMethod)
+            ? "Customer Smart Link Action"
+            : dto.ResolutionMethod;
+
+        if (exception != null)
+        {
+            exception.Status = "Resolved";
+            exception.ResolvedAt = DateTime.UtcNow;
+
+            if (!string.IsNullOrWhiteSpace(dto.CustomerNote))
+            {
+                exception.Description = string.IsNullOrWhiteSpace(exception.Description)
+                    ? $"[Resolved via {resolutionMethod}]: {dto.CustomerNote}"
+                    : $"{exception.Description} | [Resolved via {resolutionMethod}]: {dto.CustomerNote}";
+            }
+        }
+
+        shipment.Status = "In Transit";
+        if (resolutionMethod.Contains("Locker", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(dto.NewAddress))
+        {
+            shipment.DestinationAddress = dto.NewAddress;
+        }
+        shipment.RiskScore = 18.0;
+        shipment.RiskLevel = "Stable";
+
+        await _db.SaveChangesAsync();
+
+        return Ok(new
+        {
+            success = true,
+            message = $"Thank you! Parcel {trackingNumber} updated via {resolutionMethod}.",
+            trackingNumber,
+            resolutionMethod,
+            resolvedAt = exception?.ResolvedAt ?? DateTime.UtcNow
+        });
     }
 }
 

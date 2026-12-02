@@ -43,7 +43,9 @@ Right now, the ML service has a FastAPI skeleton and a `scikit-learn` training s
      - `carrier_on_time_rate` from historical route/hub on-time ratio in `Shipments`
      - `is_peak_season` from `ScheduledDelivery.month` (e.g., Nov–Dec)
      - `distance_km` & `weather_risk_score` (from route/hub metadata or an external weather API)
-  4. Return `404` if `shipment_id` does not exist in MySQL.
+  4. Return `404` if `shipment_id` does n
+￼
+￼ot exist in MySQL.
 
 ---
 
@@ -74,7 +76,7 @@ Right now, the ML service has a FastAPI skeleton and a `scikit-learn` training s
 - **What to do:**
   - Extract feature contributions from the `RandomForestClassifier` (e.g., using `clf.feature_importances_` weighted by standardized feature z-scores, or `shap.TreeExplainer`) so `top_factors` reflects why the model actually flagged *that* specific parcel.
 
----
+--- 
 
 ### 6. Closed-Loop Retraining & Live Accuracy Feedback
 - **Where:**

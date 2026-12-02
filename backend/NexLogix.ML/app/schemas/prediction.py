@@ -17,6 +17,7 @@ class PredictionResponse(BaseModel):
     """Delivery risk prediction result."""
     shipment_id: int
     risk_score: float = Field(..., description="Probability of late/failed delivery [0,1]")
-    risk_level: str = Field(..., description="Low | Medium | High")
+    risk_score_pct: float = Field(..., description="Percentage risk score [0,100]")
+    risk_level: str = Field(..., description="Stable | Moderate | Critical")
     confidence: float = Field(..., description="Model confidence [0,1]")
     top_factors: list[str] = Field(default_factory=list, description="Key contributing risk factors")

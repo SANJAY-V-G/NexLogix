@@ -105,9 +105,9 @@ export default function ExceptionQueueView({ onTriggerToast }) {
   const [isLiveApi, setIsLiveApi] = useState(false);
 
   // Fetch live delivery exceptions from MySQL via backend API
-  const fetchLiveExceptions = async () => {
+  const fetchLiveExceptions = async (silent = false) => {
     if (!token) return;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     try {
       const data = await getExceptions(token);
       if (Array.isArray(data) && data.length > 0) {
@@ -202,6 +202,52 @@ export default function ExceptionQueueView({ onTriggerToast }) {
 
   useEffect(() => {
     fetchLiveExceptions();
+    if (!token) return;
+
+    // 1. Silent 4s polling so updates from customer phones/emails appear automatically
+    const pollInterval = setInterval(() => {
+      fetchLiveExceptions(true);
+    }, 4000);
+
+    // 2. Instant refresh when switching back to the dashboard tab
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveExceptions(true);
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    // 3. Instant cross-tab notification from SmartLinkPortalPage
+    let channel = null;
+    try {
+      channel = new BroadcastChannel('nexlogix-sync');
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'EXCEPTION_RESOLVED') {
+          fetchLiveExceptions(true);
+          if (onTriggerToast) {
+            onTriggerToast(`Customer resolved ${event.data.trackingNumber} via Smart Link (${event.data.resolutionMethod}).`);
+          }
+        }
+      };
+    } catch {
+      // Ignore if unsupported
+    }
+
+    const handleStorage = (e) => {
+      if (e.key === 'nexlogix_last_resolved') {
+        fetchLiveExceptions(true);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+
+    return () => {
+      clearInterval(pollInterval);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+      window.removeEventListener('storage', handleStorage);
+      if (channel) channel.close();
+    };
   }, [token]);
 
   // Filtered exceptions list, sorted descending by riskScore
@@ -234,7 +280,7 @@ export default function ExceptionQueueView({ onTriggerToast }) {
       if (token && selectedItem?.dbId) {
         await sendExceptionEmail(token, selectedItem.dbId, {
           recipientEmail: targetEmail,
-          smartLinkUrl: `http://localhost:5173/portal/smart-link?track=${encodeURIComponent(selectedItem.id)}`
+          smartLinkUrl: `${window.location.origin}/portal/smart-link?track=${encodeURIComponent(selectedItem.trackingNumber || selectedItem.id.replace('#NX-', 'NLX-'))}`
         });
       }
       
@@ -712,40 +758,22 @@ export default function ExceptionQueueView({ onTriggerToast }) {
                 Close Review
               </button>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  await handleReassign();
-                  setIsReviewModalOpen(false);
-                }}
-                disabled={isReassigning}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#351C15] hover:bg-[#45231A] border border-[#4A281E] text-white text-xs font-bold transition cursor-pointer disabled:opacity-50"
-              >
-                <UserCheck className="w-4 h-4 text-[#FFB500]" />
-                <span>{isReassigning ? 'Reassigning...' : 'Reassign Driver'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSendRealEmail}
-                disabled={isSendingEmail}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500/10 hover:bg-[#FFB500] text-[#FFB500] hover:text-[#170D0A] border border-[#FFB500]/60 text-xs font-black transition cursor-pointer shadow-lg shadow-[#FFB500]/10 disabled:opacity-50"
-              >
-                <Mail className="w-4 h-4" />
-                <span>{isSendingEmail ? 'Dispatching Real Email...' : `Send Real Email to ${selectedItem.recipientEmail || 'Customer'}`}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={async () => {
-                  await handleSendSmartLink();
-                }}
-                disabled={isSendingLink}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#351C15] hover:bg-[#48251C] text-amber-200 hover:text-white border border-[#4A281E] text-xs font-bold transition cursor-pointer disabled:opacity-50"
-              >
-                <Smartphone className="w-4 h-4 text-[#FFB500]" />
-                <span>Preview Phone Portal</span>
-              </button>
+              {selectedItem.status === 'Resolved' ? (
+                <span className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/50 text-emerald-300 text-xs font-black">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <span>Resolved via Customer Smart Link</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSendRealEmail}
+                  disabled={isSendingEmail}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] text-xs font-black transition cursor-pointer shadow-lg shadow-[#FFB500]/20 disabled:opacity-50"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>{isSendingEmail ? 'Dispatching Real Email...' : `Send Real Email to ${selectedItem.recipientEmail || 'Customer'}`}</span>
+                </button>
+              )}
             </div>
 
           </div>

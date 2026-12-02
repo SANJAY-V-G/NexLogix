@@ -13,6 +13,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Check,
+  CheckCircle2,
   AlertCircle,
   Activity,
   LogOut,
@@ -205,6 +206,13 @@ export default function DashboardPage() {
   const [selectedRows, setSelectedRows] = useState(new Set());
   const [simulatingFixId, setSimulatingFixId] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
+
+  // Auto-dismiss toast notifications after 5 seconds
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(null), 5000);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
   const [shipmentsData, setShipmentsData] = useState(INITIAL_SHIPMENTS);
   const [isLoadingShipments, setIsLoadingShipments] = useState(false);
   const [isLiveApi, setIsLiveApi] = useState(false);
@@ -580,14 +588,14 @@ export default function DashboardPage() {
 
           {/* Toast Notification Alert */}
           {toastMessage && (
-            <div className="p-4 rounded-xl bg-[#351C15] border border-[#FFB500]/60 text-sm text-amber-100 flex items-center justify-between shadow-2xl shadow-[#FFB500]/10 animate-in slide-in-from-top">
+            <div className="p-4 rounded-xl bg-[#351C15] border border-emerald-500/50 text-sm text-amber-100 flex items-center justify-between shadow-2xl shadow-emerald-500/10 animate-in slide-in-from-top">
               <div className="flex items-center gap-3">
-                <Activity className="w-5 h-5 text-[#FFB500] animate-spin" />
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                 <span className="font-medium">{toastMessage}</span>
               </div>
               <button
                 onClick={() => setToastMessage(null)}
-                className="text-amber-200/60 hover:text-white text-xs font-bold px-2 py-1"
+                className="text-amber-200/60 hover:text-white text-xs font-bold px-2 py-1 cursor-pointer"
               >
                 Dismiss
               </button>
