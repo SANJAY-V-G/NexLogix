@@ -282,3 +282,34 @@ export async function submitSmartLinkResolution(trackingNumber, payload) {
   }
   return response.json();
 }
+
+/**
+ * Trigger closed-loop ML model retraining from MySQL records.
+ * @param {string} token
+ */
+export async function retrainMlModel(token) {
+  const response = await fetch(`${API_BASE}/api/predictions/retrain`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || 'ML retraining failed.');
+  }
+  return response.json();
+}
+
+/**
+ * Simulate counterfactual route interventions via the Python ML model.
+ * @param {string} token
+ * @param {object} payload - { routeCode, redirectLocker, shiftCommercial, smartLink, stopsCount }
+ */
+export async function simulateRouteRisk(token, payload) {
+  const response = await fetch(`${API_BASE}/api/predictions/simulate`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new Error('ML route simulation unavailable.');
+  return response.json();
+}

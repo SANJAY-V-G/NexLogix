@@ -256,11 +256,12 @@ public class AnalyticsController : ControllerBase
             : 0.0;
 
         // ML Model Feedback & Root Cause Attribution grouped by ExceptionType
+        // Uses initial PredictedRiskScore (preserved before resolution drops RiskScore to 18.0)
         var rootCauseAttribution = exceptions
             .GroupBy(e => string.IsNullOrWhiteSpace(e.ExceptionType) ? "General Transit Delay" : e.ExceptionType)
             .Select(g =>
             {
-                var avgRisk = g.Average(e => e.Shipment?.RiskScore ?? 88.0);
+                var avgRisk = g.Average(e => e.Shipment?.PredictedRiskScore ?? e.Shipment?.RiskScore ?? 88.0);
                 var avgSaved = g.Average(e => CalculateShipmentAvoidedCost(e.Shipment?.WeightKg));
                 return new RootCauseDto(
                     Cause: g.Key,

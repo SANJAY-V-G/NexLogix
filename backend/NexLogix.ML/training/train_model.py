@@ -11,6 +11,7 @@ Loads real historical records from MySQL (`nexlogix` database) and augments
 with synthetic baseline records only when MySQL has fewer than 100 rows.
 """
 
+from datetime import datetime, timezone
 import os
 import pickle
 from pathlib import Path
@@ -19,7 +20,7 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report
+from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -67,7 +68,7 @@ def fetch_mysql_training_data():
                      OR s.Status LIKE '%delay%'
                      OR s.Status LIKE '%hold%'
                      OR s.Status LIKE '%backlog%'
-                     OR COALESCE(s.RiskScore, 0) >= 70
+                     OR COALESCE(s.PredictedRiskScore, s.RiskScore, 0) >= 70
                      OR EXISTS (SELECT 1 FROM DeliveryExceptions de WHERE de.ShipmentId = s.Id)
                 THEN 1
                 ELSE 0
@@ -170,6 +171,7 @@ def train():
 
     pipeline.fit(X_train, y_train)
     y_pred = pipeline.predict(X_test)
+    acc = float(accuracy_score(y_test, y_pred))
 
     print("\nClassification Report:")
     print(classification_report(y_test, y_pred, target_names=["On-Time", "Late/Failed"]))
@@ -178,6 +180,14 @@ def train():
         pickle.dump(pipeline, f)
 
     print(f"\n✓ Model saved to {MODEL_OUTPUT}")
+
+    return {
+        "accuracy": round(acc * 100.0, 2),
+        "real_records": int(len(X_real)),
+        "total_samples": int(len(X)),
+        "model_path": str(MODEL_OUTPUT),
+        "trained_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { commitRouteDispatch, getShipments } from '../../services/shipmentService';
+import { commitRouteDispatch, getShipments, simulateRouteRisk } from '../../services/shipmentService';
 
 // Rich, distinct spatial corridor datasets for each dispatch route
 const ROUTE_CONFIGS = {
@@ -153,20 +153,35 @@ const ROUTE_CONFIGS = {
   }
 };
 
+const DEFAULT_INTERVENTIONS = {
+  redirectLocker: true,
+  shiftCommercial: false,
+  smartLink: true,
+};
+
+const STORAGE_KEY = 'nexlogix_route_interventions';
+
 export default function RouteSimulatorView({ onTriggerToast }) {
   const { token } = useAuth();
-
-  // Interactive Interventions State
-  const [interventions, setInterventions] = useState({
-    redirectLocker: true,
-    shiftCommercial: false,
-    smartLink: true,
-  });
 
   const [selectedRoute, setSelectedRoute] = useState('Route R-042 · Driver: M. Vance · 28 Stops');
   const [isRouteDropdownOpen, setIsRouteDropdownOpen] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
   const [liveParcels, setLiveParcels] = useState([]);
+  const [mlSimulation, setMlSimulation] = useState(null);
+
+  // Per-route interventions persisted in localStorage so switching routes preserves each route's config
+  const [interventionsByRoute, setInterventionsByRoute] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const activeRouteKey = selectedRoute.split(' · ')[0] || 'Route R-042';
+  const interventions = interventionsByRoute[activeRouteKey] || DEFAULT_INTERVENTIONS;
 
   const routes = [
     'Route R-042 · Driver: M. Vance · 28 Stops',
@@ -176,35 +191,55 @@ export default function RouteSimulatorView({ onTriggerToast }) {
   ];
 
   // Fetch live route shipments from MySQL
-  useEffect(() => {
-    async function loadRouteData() {
-      if (!token) return;
-      try {
-        const data = await getShipments(token, { pageSize: 20 });
-        if (Array.isArray(data)) {
-          setLiveParcels(data);
-        }
-      } catch (err) {
-        console.warn('Could not fetch route shipments:', err.message);
+  const loadRouteData = async () => {
+    if (!token) return;
+    try {
+      const data = await getShipments(token, { pageSize: 50 });
+      if (Array.isArray(data)) {
+        setLiveParcels(data);
       }
+    } catch (err) {
+      console.warn('Could not fetch route shipments:', err.message);
     }
+  };
+
+  useEffect(() => {
     loadRouteData();
   }, [token]);
 
   const activeInterventionCount = Object.values(interventions).filter(Boolean).length;
 
   const toggleIntervention = (key) => {
-    setInterventions(prev => ({ ...prev, [key]: !prev[key] }));
+    setInterventionsByRoute(prev => {
+      const current = prev[activeRouteKey] || DEFAULT_INTERVENTIONS;
+      const updated = {
+        ...prev,
+        [activeRouteKey]: { ...current, [key]: !current[key] }
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return updated;
+    });
   };
 
   const resetSimulation = () => {
-    setInterventions({
-      redirectLocker: true,
-      shiftCommercial: false,
-      smartLink: true,
+    setInterventionsByRoute(prev => {
+      const updated = {
+        ...prev,
+        [activeRouteKey]: { ...DEFAULT_INTERVENTIONS }
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Ignore
+      }
+      return updated;
     });
     if (onTriggerToast) {
-      onTriggerToast('Simulation reset to default baseline configuration.');
+      onTriggerToast(`Simulation for ${activeRouteKey} reset to default baseline configuration.`);
     }
   };
 
@@ -220,8 +255,9 @@ export default function RouteSimulatorView({ onTriggerToast }) {
     if (interventions.smartLink) appliedList.push('Customer Smart-Link Confirmation');
 
     try {
+      let commitRes = null;
       if (token) {
-        await commitRouteDispatch(token, {
+        commitRes = await commitRouteDispatch(token, {
           routeName: routeCode,
           driverName: driverName,
           interventionsApplied: appliedList,
@@ -231,8 +267,12 @@ export default function RouteSimulatorView({ onTriggerToast }) {
         });
       }
       if (onTriggerToast) {
-        onTriggerToast(`Success: Optimized manifest for ${routeCode} committed & pushed to Driver ${driverName}'s handheld telematics.`);
+        onTriggerToast(
+          commitRes?.message ||
+            `Success: Optimized manifest for ${routeCode} committed & pushed to Driver ${driverName}'s handheld telematics.`
+        );
       }
+      await loadRouteData();
     } catch (err) {
       console.warn('Fallback local commit:', err.message);
       if (onTriggerToast) {
@@ -315,9 +355,65 @@ export default function RouteSimulatorView({ onTriggerToast }) {
     }
   };
 
-  const outcomes = getOutcomes();
-  const activeRouteKey = selectedRoute.split(' · ')[0] || 'Route R-042';
   const currentConfig = ROUTE_CONFIGS[activeRouteKey] || ROUTE_CONFIGS['Route R-042'];
+
+  const shortRouteCode = activeRouteKey.replace(/^Route\s+/i, '').trim();
+  const routeParcels = liveParcels.filter(
+    (p) =>
+      p.routeCode === shortRouteCode ||
+      p.originAddress?.includes(shortRouteCode)
+  );
+
+  // Live ML counterfactual simulation via POST /api/predictions/simulate -> POST /predict/
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    simulateRouteRisk(token, {
+      routeCode: activeRouteKey,
+      redirectLocker: interventions.redirectLocker,
+      shiftCommercial: interventions.shiftCommercial,
+      smartLink: interventions.smartLink,
+      stopsCount: currentConfig.stopsCount
+    })
+      .then((res) => {
+        if (!cancelled) setMlSimulation(res);
+      })
+      .catch(() => {
+        if (!cancelled) setMlSimulation(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    token,
+    activeRouteKey,
+    currentConfig.stopsCount,
+    interventions.redirectLocker,
+    interventions.shiftCommercial,
+    interventions.smartLink
+  ]);
+
+  const baseOutcomes = getOutcomes();
+  const outcomes = mlSimulation?.mlPowered
+    ? {
+        ...baseOutcomes,
+        riskBefore: `${mlSimulation.riskBeforePct}%`,
+        riskAfter: activeInterventionCount === 0 ? `${mlSimulation.riskBeforePct}%` : `${mlSimulation.riskAfterPct}%`,
+        riskDelta:
+          activeInterventionCount === 0
+            ? '0% (No Change)'
+            : `${mlSimulation.riskDeltaPct > 0 ? '+' : ''}${mlSimulation.riskDeltaPct}% Risk (ML)`,
+        costBefore: mlSimulation.costBefore || baseOutcomes.costBefore,
+        costAfter:
+          activeInterventionCount === 0
+            ? mlSimulation.costBefore || baseOutcomes.costBefore
+            : mlSimulation.costAfter || baseOutcomes.costAfter,
+        costDelta:
+          activeInterventionCount === 0
+            ? '$0.00 Net Savings'
+            : mlSimulation.costDelta || baseOutcomes.costDelta
+      }
+    : baseOutcomes;
 
   return (
     <div className="space-y-6 md:space-y-8">
@@ -332,15 +428,6 @@ export default function RouteSimulatorView({ onTriggerToast }) {
           </h1>
           <p className="text-sm text-amber-200/70 mt-1 font-medium">
             Test delivery interventions and preview real-time SLA and cost impacts before dispatch.
-          </p>
-        </div>
-
-        <div className="text-left sm:text-right">
-          <p className="text-xs font-black tracking-widest text-[#FFB500] uppercase">
-            TODAY • 24 JUN 2026
-          </p>
-          <p className="text-xs font-mono text-amber-200/50 tabular-nums mt-0.5">
-            Last updated 09:42:08
           </p>
         </div>
       </div>
@@ -592,6 +679,75 @@ export default function RouteSimulatorView({ onTriggerToast }) {
               </div>
             </div>
 
+            {/* Engaged Packages on Selected Route (Live from MySQL) */}
+            <div className="mt-6 pt-5 border-t border-[#4A281E]/60 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-mono font-extrabold text-amber-200/70 uppercase tracking-wider flex items-center gap-2">
+                  <Package className="w-3.5 h-3.5 text-[#FFB500]" />
+                  <span>Packages Engaged on {activeRouteKey}</span>
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#351C15] border border-[#4A281E] text-[11px] font-mono font-bold text-[#FFB500]">
+                  {routeParcels.length} parcel{routeParcels.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              {routeParcels.length === 0 ? (
+                <div className="p-4 rounded-xl bg-[#180A07] border border-[#4A281E]/60 text-xs text-amber-200/50 text-center">
+                  No active MySQL parcels currently mapped to {activeRouteKey}.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {routeParcels.map((parcel) => {
+                    const risk = Math.round(parcel.riskScore ?? 0);
+                    const isCritical = risk >= 75;
+                    const isModerate = risk >= 45 && risk < 75;
+                    return (
+                      <div
+                        key={parcel.id}
+                        className="p-3 rounded-xl bg-[#180A07] border border-[#4A281E]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:border-[#FFB500]/40 transition"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-black text-[#FFB500]">
+                              {parcel.trackingNumber}
+                            </span>
+                            <span className="text-xs font-bold text-white truncate">
+                              {parcel.customerName || 'Consignee'}
+                            </span>
+                            {parcel.weightKg != null && (
+                              <span className="text-[10px] font-mono text-amber-200/50">
+                                · {parcel.weightKg} kg
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-amber-200/60 truncate">
+                            {parcel.destinationAddress}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="px-2 py-0.5 rounded-md bg-[#23120E] border border-[#4A281E] text-[10px] font-semibold text-amber-100/80">
+                            {parcel.status}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black ${
+                              isCritical
+                                ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
+                                : isModerate
+                                ? 'bg-amber-950/80 border-amber-500/60 text-amber-300'
+                                : 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                            }`}
+                          >
+                            {risk}% {parcel.riskLevel || (isCritical ? 'Critical' : isModerate ? 'Moderate' : 'Stable')}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
           </div>
 
         </div>
@@ -630,9 +786,9 @@ export default function RouteSimulatorView({ onTriggerToast }) {
                   )}
                 </div>
                 <div className="text-xs leading-relaxed font-semibold">
-                  <span className="text-white">Redirect Stop 04 </span>
-                  <span className="font-mono text-[#FFB500]">(#NX-084291)</span>
-                  <span className="text-amber-200/80"> to Central Station Parcel Locker</span>
+                  <span className="text-white">Redirect Stop {currentConfig.criticalStop.stopNumber} </span>
+                  <span className="font-mono text-[#FFB500]">({currentConfig.criticalStop.id})</span>
+                  <span className="text-amber-200/80"> to {currentConfig.locker?.name || 'Smart Parcel Locker'}</span>
                 </div>
               </div>
 
@@ -684,81 +840,85 @@ export default function RouteSimulatorView({ onTriggerToast }) {
           {/* Bottom Card — Live Simulation Outcome */}
           <div className="rounded-2xl border border-[#4A281E] bg-[#23120E] p-6 shadow-2xl space-y-5">
             
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-lg font-black text-white">
                   Live simulation outcome
                 </h2>
                 <p className="text-xs text-amber-200/60 mt-0.5 font-medium">
-                  Before vs. after · Route R-042
+                  Before vs. after · {activeRouteKey}
                 </p>
               </div>
 
-              <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 shrink-0">
                 Scenario ready
               </span>
             </div>
 
-            {/* 3-Column Before/After Impact Comparison */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              
-              {/* Column 1: SLA Breach Risk */}
-              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] text-center space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
-                  Route SLA Breach Risk
-                </p>
-                <div className="flex items-baseline justify-center gap-1.5 font-mono">
-                  <span className="text-xs text-amber-200/40 line-through">
-                    {outcomes.riskBefore}
-                  </span>
-                  <span className="text-xs text-amber-200/50">→</span>
-                  <span className="text-xl font-black text-emerald-400 tabular-nums">
-                    {outcomes.riskAfter}
-                  </span>
+            {/* Clean Overflow-Safe Impact Comparison Rows */}
+            <div className="space-y-3">
+              {/* Row 1: SLA Breach Risk */}
+              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
+                    Route SLA Breach Risk
+                  </p>
+                  <div className="flex items-baseline gap-2 font-mono mt-1">
+                    <span className="text-xs text-amber-200/40 line-through">
+                      {outcomes.riskBefore}
+                    </span>
+                    <span className="text-xs text-amber-200/50">→</span>
+                    <span className="text-lg font-black text-emerald-400 tabular-nums">
+                      {outcomes.riskAfter}
+                    </span>
+                  </div>
                 </div>
-                <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300">
+                <span className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300 whitespace-nowrap">
                   {outcomes.riskDelta}
                 </span>
               </div>
 
-              {/* Column 2: Total Route Time */}
-              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] text-center space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
-                  Total Route Time
-                </p>
-                <div className="flex items-baseline justify-center gap-1.5 font-mono">
-                  <span className="text-xs text-amber-200/40 line-through">
-                    {outcomes.timeBefore}
-                  </span>
-                  <span className="text-xs text-amber-200/50">→</span>
-                  <span className="text-xl font-black text-emerald-400 tabular-nums">
-                    {outcomes.timeAfter}
-                  </span>
+              {/* Row 2: Total Route Time */}
+              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
+                    Total Route Time
+                  </p>
+                  <div className="flex items-baseline gap-2 font-mono mt-1">
+                    <span className="text-xs text-amber-200/40 line-through">
+                      {outcomes.timeBefore}
+                    </span>
+                    <span className="text-xs text-amber-200/50">→</span>
+                    <span className="text-lg font-black text-emerald-400 tabular-nums">
+                      {outcomes.timeAfter}
+                    </span>
+                  </div>
                 </div>
-                <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300">
+                <span className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300 whitespace-nowrap">
                   {outcomes.timeDelta}
                 </span>
               </div>
 
-              {/* Column 3: Projected Route Cost */}
-              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] text-center space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
-                  Projected Route Cost
-                </p>
-                <div className="flex items-baseline justify-center gap-1.5 font-mono">
-                  <span className="text-xs text-amber-200/40 line-through">
-                    {outcomes.costBefore}
-                  </span>
-                  <span className="text-xs text-amber-200/50">→</span>
-                  <span className="text-xl font-black text-emerald-400 tabular-nums">
-                    {outcomes.costAfter}
-                  </span>
+              {/* Row 3: Projected Route Cost */}
+              <div className="p-3.5 rounded-xl bg-[#180A07] border border-[#4A281E] flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-200/50">
+                    Projected Route Cost
+                  </p>
+                  <div className="flex items-baseline gap-2 font-mono mt-1">
+                    <span className="text-xs text-amber-200/40 line-through">
+                      {outcomes.costBefore}
+                    </span>
+                    <span className="text-xs text-amber-200/50">→</span>
+                    <span className="text-lg font-black text-emerald-400 tabular-nums">
+                      {outcomes.costAfter}
+                    </span>
+                  </div>
                 </div>
-                <span className="inline-block px-2 py-0.5 rounded text-[10px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300">
+                <span className="px-2.5 py-1 rounded-lg text-[11px] font-black bg-emerald-950/80 border border-emerald-600/50 text-emerald-300 whitespace-nowrap">
                   {outcomes.costDelta}
                 </span>
               </div>
-
             </div>
 
           </div>

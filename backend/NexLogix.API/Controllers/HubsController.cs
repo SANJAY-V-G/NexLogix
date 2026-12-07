@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -11,10 +13,17 @@ namespace NexLogix.API.Controllers;
 public class HubsController : ControllerBase
 {
     private readonly NexLogixDbContext _db;
+    private readonly IHttpClientFactory _httpFactory;
+    private readonly ILogger<HubsController> _logger;
 
-    public HubsController(NexLogixDbContext db)
+    public HubsController(
+        NexLogixDbContext db,
+        IHttpClientFactory httpFactory,
+        ILogger<HubsController> logger)
     {
         _db = db;
+        _httpFactory = httpFactory;
+        _logger = logger;
     }
 
     /// <summary>Get all operational hubs with their associated routes.</summary>
@@ -65,8 +74,8 @@ public class HubsController : ControllerBase
     }
 
     /// <summary>
-    /// Get live hub-specific telematics, bottleneck heatmap, hourly volume, and delay alerts from MySQL.
-    /// Pass hubId=0 or omit for All Hubs aggregate.
+    /// Get live hub-specific telematics, bottleneck heatmap, ML cascading risk,
+    /// ML-adjusted hourly volume, and delay alerts from MySQL.
     /// </summary>
     [HttpGet("telematics")]
     public async Task<IActionResult> GetTelematics([FromQuery] int? hubId = null)
@@ -118,7 +127,6 @@ public class HubsController : ControllerBase
         var avgProcessingMins = benchmarkMins + (int)Math.Round(openExceptions.Count * 3.5 + pressureRatio * 10.0);
         var slaDeltaMins = avgProcessingMins - benchmarkMins;
 
-        // Occupied bays scale with active routes + delayed shipments, capped at TotalBays
         var rawOccupied = (int)Math.Ceiling(routes.Count * 1.4 + openExceptions.Count * 1.5 + shipments.Count * 0.4);
         var occupiedBays = Math.Clamp(rawOccupied, Math.Min(totalBays, Math.Max(1, routes.Count)), totalBays);
         var bayUtilizationPct = totalBays > 0 ? (int)Math.Round((double)occupiedBays / totalBays * 100.0) : 0;
@@ -126,6 +134,36 @@ public class HubsController : ControllerBase
         var downstreamImpacted = delayedOrHighRiskShipments.Count;
         var fleetVehiclesStaged = Math.Max(routes.Count * 2, routes.Count + shipments.Count);
         var delayedAtSortation = openExceptions.Count;
+
+        // ── ML Wiring 1: Live Hub Cascading Risk & Bottleneck Drivers ─────────
+        var avgWeight = shipments.Any() ? Math.Max(0.5, shipments.Average(s => s.WeightKg ?? 3.5)) : 3.5;
+        var avgStops = routes.Any() ? routes.Average(r => r.TotalStops) : 26.0;
+        var hubOnTimeRate = Math.Clamp(0.92 - (openExceptions.Count * 0.08) - (pressureRatio * 0.20), 0.50, 0.96);
+        var hasWeather = shipments.Any(s =>
+            s.Status.Contains("weather", StringComparison.OrdinalIgnoreCase) ||
+            s.Exceptions.Any(e => e.ExceptionType.Contains("Weather", StringComparison.OrdinalIgnoreCase)));
+        var isPeak = shipments.Any(s => s.ScheduledDelivery.Month is 11 or 12) || DateTime.UtcNow.Month is 11 or 12;
+
+        var mlHubResult = await CallMlPredictAsync(
+            shipmentId: shipments.FirstOrDefault()?.Id ?? 0,
+            weightKg: avgWeight,
+            distanceKm: Math.Max(30.0, avgStops * 12.0),
+            scheduledDays: 1,
+            carrierOnTimeRate: hubOnTimeRate,
+            isPeakSeason: isPeak,
+            weatherRiskScore: hasWeather ? 0.85 : Math.Clamp(0.15 + pressureRatio * 0.25, 0.15, 0.65)
+        );
+
+        var mlPowered = mlHubResult != null;
+        var mlHubRiskPct = mlHubResult != null
+            ? Math.Round(mlHubResult.RiskScorePct > 0 ? mlHubResult.RiskScorePct : mlHubResult.RiskScore * 100.0, 1)
+            : Math.Round(Math.Clamp(pressureRatio * 85.0 + openExceptions.Count * 8.0, 12.0, 96.0), 1);
+        var mlHubRiskLevel = mlHubResult?.RiskLevel
+            ?? (mlHubRiskPct >= 70.0 ? "Critical" : (mlHubRiskPct >= 45.0 ? "Moderate" : "Stable"));
+        var mlConfidencePct = mlHubResult != null
+            ? Math.Round(mlHubResult.Confidence * 100.0, 1)
+            : 65.0;
+        var mlTopFactors = mlHubResult?.TopFactors ?? new List<string> { "DB congestion heuristic (ML offline)" };
 
         // 4-Stage Heatmap derived from hub's open exceptions & bay utilization
         var hasCriticalBelt = openExceptions.Count >= 2 || pressureRatio >= 0.5;
@@ -168,10 +206,11 @@ public class HubsController : ControllerBase
             ? $"Bay {startBay + dispatchBays.Count - 1}: Driver Wait > {Math.Max(12, slaDeltaMins + 8)}m"
             : "All dispatch bays within SLA";
 
-        // Hourly Parcel Sortation Volume vs. Capacity (06:00 - 13:00) scaled per hub
+        // ── ML Wiring 3: ML-Adjusted Hourly Sortation Forecast ───────────────
         var capacityThreshold = Math.Max(300, totalBays * 50);
         var baseMultipliers = new[] { 0.58, 0.74, 0.91, 1.12, 1.18, 0.88, 0.72, 0.60 };
-        var loadFactor = 0.82 + (pressureRatio * 0.28) + (routes.Count * 0.02);
+        var mlRiskBoost = (mlHubRiskPct / 100.0) * 0.22;
+        var loadFactor = 0.76 + (pressureRatio * 0.20) + (routes.Count * 0.015) + mlRiskBoost;
         var hours = new[] { "06:00", "07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00" };
 
         var hourlyData = hours.Select((hr, idx) =>
@@ -204,7 +243,6 @@ public class HubsController : ControllerBase
             ));
         }
 
-        // If no open exceptions exist for this hub, surface any high-risk shipments as preventive watch
         if (alerts.Count == 0 && delayedOrHighRiskShipments.Count > 0)
         {
             var topShip = delayedOrHighRiskShipments.OrderByDescending(s => s.RiskScore ?? 0).First();
@@ -244,12 +282,17 @@ public class HubsController : ControllerBase
             HourlyData = hourlyData,
             Alerts = alerts,
             TotalRoutesCount = routes.Count,
-            TotalShipmentsCount = shipments.Count
+            TotalShipmentsCount = shipments.Count,
+            MlPowered = mlPowered,
+            MlHubRiskPct = mlHubRiskPct,
+            MlHubRiskLevel = mlHubRiskLevel,
+            MlConfidencePct = mlConfidencePct,
+            MlTopFactors = mlTopFactors
         });
     }
 
     /// <summary>
-    /// Pre-Alert Drivers & Shift Windows (+45m) for delayed shipments at the selected hub in MySQL.
+    /// Pre-Alert Drivers & Shift Windows (+45m) and re-score affected shipments via NexLogix.ML.
     /// </summary>
     [HttpPost("pre-alert")]
     public async Task<IActionResult> PreAlertDrivers([FromQuery] int? hubId = null)
@@ -267,11 +310,33 @@ public class HubsController : ControllerBase
                         || s.Exceptions.Any(e => e.Status != "Resolved"))
             .ToListAsync();
 
+        // ML Wiring 2: Re-score mitigated shipments using NexLogix.ML
+        var reScoredCount = 0;
+        double? lastMlScore = null;
         foreach (var s in targetShipments)
         {
             s.ScheduledDelivery = s.ScheduledDelivery.AddMinutes(45);
             if (!s.Status.Contains("Shifted", StringComparison.OrdinalIgnoreCase))
                 s.Status = "Pre-Alerted · +45m Window";
+
+            var ml = await CallMlPredictAsync(
+                shipmentId: s.Id,
+                weightKg: Math.Max(0.5, s.WeightKg ?? 3.5),
+                distanceKm: Math.Max(30.0, (s.Route?.TotalStops ?? 24) * 10.0),
+                scheduledDays: 2, // Window shifted
+                carrierOnTimeRate: 0.94,
+                isPeakSeason: s.ScheduledDelivery.Month is 11 or 12,
+                weatherRiskScore: 0.15
+            );
+
+            if (ml != null)
+            {
+                var scorePct = Math.Round(ml.RiskScorePct > 0 ? ml.RiskScorePct : ml.RiskScore * 100.0, 1);
+                s.RiskScore = scorePct;
+                s.RiskLevel = ml.RiskLevel;
+                lastMlScore = scorePct;
+                reScoredCount++;
+            }
         }
 
         await _db.SaveChangesAsync();
@@ -286,21 +351,29 @@ public class HubsController : ControllerBase
             ? string.Join(", ", impactedRoutes)
             : "Active Hub Routes";
 
+        var mlNote = reScoredCount > 0
+            ? $" ML re-scored {reScoredCount} parcel(s) (latest risk: {lastMlScore}%)."
+            : "";
+
         return Ok(new
         {
             success = true,
             updatedShipments = targetShipments.Count,
-            message = $"Pre-Alert dispatched to Drivers on {routeSummary}. {targetShipments.Count} delivery windows shifted +45m in MySQL."
+            mlReScored = reScoredCount,
+            message = $"Pre-Alert dispatched to Drivers on {routeSummary}. {targetShipments.Count} window(s) shifted +45m in MySQL.{mlNote}"
         });
     }
 
     /// <summary>
-    /// Reassign congested bay traffic to standby bay in MySQL.
+    /// Reassign congested bay traffic to standby bay and re-score affected shipments via NexLogix.ML.
     /// </summary>
     [HttpPost("reassign-bay")]
     public async Task<IActionResult> ReassignBay([FromQuery] int? hubId = null)
     {
-        var query = _db.Shipments.AsQueryable();
+        var query = _db.Shipments
+            .Include(s => s.Route)
+            .AsQueryable();
+
         if (hubId.HasValue && hubId.Value > 0)
             query = query.Where(s => s.HubId == hubId.Value);
 
@@ -308,20 +381,100 @@ public class HubsController : ControllerBase
             .Where(s => s.Status.Contains("delay") || s.Status.Contains("backlog"))
             .ToListAsync();
 
+        // ML Wiring 2: Re-score bay-reassigned shipments via NexLogix.ML
+        var reScoredCount = 0;
+        double? lastMlScore = null;
         foreach (var s in delayedAtHub)
         {
             s.Status = "Re-routed · Standby Bay";
+
+            var ml = await CallMlPredictAsync(
+                shipmentId: s.Id,
+                weightKg: Math.Max(0.5, s.WeightKg ?? 3.5),
+                distanceKm: Math.Max(30.0, (s.Route?.TotalStops ?? 24) * 10.0),
+                scheduledDays: Math.Max(1, (int)Math.Ceiling((s.ScheduledDelivery - DateTime.UtcNow).TotalDays)),
+                carrierOnTimeRate: 0.92,
+                isPeakSeason: s.ScheduledDelivery.Month is 11 or 12,
+                weatherRiskScore: 0.15
+            );
+
+            if (ml != null)
+            {
+                var scorePct = Math.Round(ml.RiskScorePct > 0 ? ml.RiskScorePct : ml.RiskScore * 100.0, 1);
+                s.RiskScore = scorePct;
+                s.RiskLevel = ml.RiskLevel;
+                lastMlScore = scorePct;
+                reScoredCount++;
+            }
         }
 
         await _db.SaveChangesAsync();
+
+        var mlNote = reScoredCount > 0
+            ? $" ML re-scored {reScoredCount} parcel(s) (latest risk: {lastMlScore}%)."
+            : "";
 
         return Ok(new
         {
             success = true,
             reassignedCount = delayedAtHub.Count,
-            message = $"Bay traffic re-routed to Standby Bay for {delayedAtHub.Count} shipments. Driver wait time clearing."
+            mlReScored = reScoredCount,
+            message = $"Bay traffic re-routed to Standby Bay for {delayedAtHub.Count} shipment(s).{mlNote}"
         });
     }
+
+    private async Task<HubMlPredictionPayload?> CallMlPredictAsync(
+        int shipmentId,
+        double weightKg,
+        double distanceKm,
+        int scheduledDays,
+        double carrierOnTimeRate,
+        bool isPeakSeason,
+        double weatherRiskScore)
+    {
+        try
+        {
+            var client = _httpFactory.CreateClient("MLService");
+            client.Timeout = TimeSpan.FromSeconds(4);
+
+            var response = await client.PostAsJsonAsync("/predict/", new
+            {
+                shipment_id = shipmentId,
+                weight_kg = weightKg,
+                distance_km = distanceKm,
+                scheduled_days = Math.Max(1, scheduledDays),
+                carrier_on_time_rate = Math.Clamp(carrierOnTimeRate, 0.0, 1.0),
+                is_peak_season = isPeakSeason,
+                weather_risk_score = Math.Clamp(weatherRiskScore, 0.0, 1.0)
+            });
+
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadFromJsonAsync<HubMlPredictionPayload>();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "MLService unavailable during Hub Telematics scoring; using DB fallback.");
+            return null;
+        }
+    }
+}
+
+internal sealed class HubMlPredictionPayload
+{
+    [JsonPropertyName("risk_score")]
+    public double RiskScore { get; set; }
+
+    [JsonPropertyName("risk_score_pct")]
+    public double RiskScorePct { get; set; }
+
+    [JsonPropertyName("risk_level")]
+    public string RiskLevel { get; set; } = "Stable";
+
+    [JsonPropertyName("confidence")]
+    public double Confidence { get; set; }
+
+    [JsonPropertyName("top_factors")]
+    public List<string> TopFactors { get; set; } = new();
 }
 
 public record SortationLaneDto(string Name, string Status, string Detail);

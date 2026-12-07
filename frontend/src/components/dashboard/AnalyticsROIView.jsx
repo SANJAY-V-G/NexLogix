@@ -10,7 +10,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getAnalyticsRoi, exportAnalyticsReport } from '../../services/shipmentService';
+import { getAnalyticsRoi, exportAnalyticsReport, retrainMlModel } from '../../services/shipmentService';
 
 const PERIOD_OPTIONS = [
   { key: '30d', label: 'Last 30 Days' },
@@ -27,6 +27,7 @@ export default function AnalyticsROIView({ onTriggerToast }) {
   const [analytics, setAnalytics] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
+  const [isRetraining, setIsRetraining] = useState(false);
   const [error, setError] = useState(null);
 
   const fetchAnalytics = useCallback(async () => {
@@ -100,20 +101,6 @@ export default function AnalyticsROIView({ onTriggerToast }) {
       ? svgPoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y.toFixed(1)}`).join(' ')
       : '';
 
-  const formattedDateHeader = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  }).toUpperCase();
-
-  const lastUpdatedText = analytics?.lastUpdatedUtc
-    ? new Date(analytics.lastUpdatedUtc).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
-      })
-    : '--:--:--';
-
   return (
     <div className="space-y-6 md:space-y-8">
       {/* ─────────────────────────────────────────────────────────────
@@ -129,24 +116,16 @@ export default function AnalyticsROIView({ onTriggerToast }) {
           </p>
         </div>
 
-        <div className="text-left sm:text-right flex sm:flex-col items-center sm:items-end justify-between gap-2">
-          <p className="text-xs font-black tracking-widest text-[#FFB500] uppercase">
-            TODAY • {formattedDateHeader}
-          </p>
-          <div className="flex items-center gap-2">
-            <p className="text-xs font-mono text-amber-200/50 tabular-nums">
-              Last updated {lastUpdatedText}
-            </p>
-            <button
-              type="button"
-              onClick={fetchAnalytics}
-              disabled={isLoading}
-              title="Refresh live database metrics"
-              className="p-1.5 rounded-lg bg-[#23120E] border border-[#4A281E] hover:border-[#FFB500]/50 text-amber-200/70 hover:text-[#FFB500] transition cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={fetchAnalytics}
+            disabled={isLoading}
+            title="Refresh live database metrics"
+            className="p-2 rounded-lg bg-[#23120E] border border-[#4A281E] hover:border-[#FFB500]/50 text-amber-200/70 hover:text-[#FFB500] transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
@@ -527,9 +506,38 @@ export default function AnalyticsROIView({ onTriggerToast }) {
             </p>
           </div>
 
-          <span className="font-mono text-xs text-amber-200/50">
-            Live MySQL Aggregation / Closed-loop outcomes
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-xs text-amber-200/50">
+              Live MySQL Aggregation / Closed-loop outcomes
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!token) return;
+                setIsRetraining(true);
+                try {
+                  const res = await retrainMlModel(token);
+                  if (onTriggerToast) {
+                    onTriggerToast(
+                      `ML Model retrained from MySQL: ${res.accuracy}% accuracy (${res.real_records} real + ${res.total_samples - res.real_records} baseline samples).`
+                    );
+                  }
+                  await fetchAnalytics();
+                } catch (err) {
+                  if (onTriggerToast) {
+                    onTriggerToast(`Retrain failed: ${err.message}`);
+                  }
+                } finally {
+                  setIsRetraining(false);
+                }
+              }}
+              disabled={isRetraining}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#170D0A] border border-[#FFB500]/50 hover:bg-[#FFB500] text-[#FFB500] hover:text-[#170D0A] text-xs font-bold transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRetraining ? 'animate-spin' : ''}`} />
+              <span>{isRetraining ? 'Retraining...' : 'Retrain ML Model'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Clean 4-Column Data Table */}

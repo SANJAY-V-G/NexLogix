@@ -29,6 +29,9 @@ public class Shipment
     // Risk prediction result (from ML service)
     public double? RiskScore { get; set; }
 
+    // Initial predicted risk score preserved for closed-loop accuracy tracking
+    public double? PredictedRiskScore { get; set; }
+
     [MaxLength(20)]
     public string? RiskLevel { get; set; } // Low | Medium | High
 

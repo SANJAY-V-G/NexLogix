@@ -6,7 +6,8 @@ import {
   AlertTriangle,
   AlertCircle,
   ArrowRight,
-  CheckCircle2
+  CheckCircle2,
+  Sparkles
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -115,18 +116,6 @@ export default function HubTelematicsView({ onTriggerToast }) {
   const maxHourlyVal = Math.max(capacityThreshold * 1.3, ...hourlyData.map((d) => d.volume || 0), 100);
   const thresholdTopPct = Math.max(5, Math.min(90, 100 - (capacityThreshold / maxHourlyVal) * 100));
 
-  const formattedDateHeader = new Date()
-    .toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-    .toUpperCase();
-
-  const lastUpdatedText = telematics?.lastUpdatedUtc
-    ? new Date(telematics.lastUpdatedUtc).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
-      })
-    : '--:--:--';
-
   const getLaneCardClasses = (status) => {
     if (status === 'Critical') {
       return 'p-2.5 rounded-lg bg-rose-950/80 border border-rose-500 text-left shadow-md shadow-rose-950/50 animate-pulse';
@@ -162,24 +151,16 @@ export default function HubTelematicsView({ onTriggerToast }) {
           </p>
         </div>
 
-        <div className="text-left sm:text-right flex sm:flex-col items-center sm:items-end justify-between gap-2">
-          <p className="text-xs font-black tracking-widest text-[#FFB500] uppercase">
-            TODAY • {formattedDateHeader}
-          </p>
-          <div className="flex items-center gap-2">
-            <p className="text-xs font-mono text-amber-200/50 tabular-nums">
-              Last updated {lastUpdatedText}
-            </p>
-            <button
-              type="button"
-              onClick={fetchTelematics}
-              disabled={isLoading}
-              title="Refresh hub telematics"
-              className="p-1.5 rounded-lg bg-[#23120E] border border-[#4A281E] hover:border-[#FFB500]/50 text-amber-200/70 hover:text-[#FFB500] transition cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={fetchTelematics}
+            disabled={isLoading}
+            title="Refresh hub telematics"
+            className="p-2 rounded-lg bg-[#23120E] border border-[#4A281E] hover:border-[#FFB500]/50 text-amber-200/70 hover:text-[#FFB500] transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
         </div>
       </div>
 
@@ -363,6 +344,45 @@ export default function HubTelematicsView({ onTriggerToast }) {
           </p>
         </div>
       </div>
+
+      {/* Live ML Hub Cascading Risk Strip */}
+      {telematics && (
+        <div className="p-4 rounded-2xl border border-[#4A281E] bg-[#1C0E0A] flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-lg">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono font-extrabold uppercase tracking-wider text-[#FFB500]">
+              <Sparkles className="w-4 h-4" />
+              <span>{telematics.mlPowered ? 'Live ML Hub Cascading Risk:' : 'Hub Risk Estimate:'}</span>
+            </span>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-xs font-black border ${
+                telematics.mlHubRiskLevel === 'Critical'
+                  ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
+                  : telematics.mlHubRiskLevel === 'Moderate'
+                  ? 'bg-amber-950/80 border-amber-500/60 text-amber-300'
+                  : 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+              }`}
+            >
+              {telematics.mlHubRiskPct}% · {telematics.mlHubRiskLevel}
+            </span>
+            <span className="text-xs font-mono text-amber-200/60">
+              Confidence: <strong className="text-white">{telematics.mlConfidencePct}%</strong>
+            </span>
+          </div>
+
+          {telematics.mlTopFactors?.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {telematics.mlTopFactors.map((factor) => (
+                <span
+                  key={factor}
+                  className="px-2.5 py-1 rounded-lg bg-[#23120E] border border-[#4A281E] text-[11px] font-semibold text-amber-100"
+                >
+                  {factor}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ─────────────────────────────────────────────────────────────
           4. Row 2 — 2-Column Asymmetric Split

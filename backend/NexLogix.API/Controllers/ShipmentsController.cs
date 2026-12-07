@@ -1,8 +1,11 @@
+using System.Globalization;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using NexLogix.API.Data;
 using NexLogix.API.DTOs.Shipment;
 using NexLogix.API.Services;
-using System.Security.Claims;
 
 namespace NexLogix.API.Controllers;
 
@@ -12,20 +15,22 @@ namespace NexLogix.API.Controllers;
 public class ShipmentsController : ControllerBase
 {
     private readonly IShipmentService _shipmentService;
+    private readonly NexLogixDbContext _db;
 
-    public ShipmentsController(IShipmentService shipmentService)
+    public ShipmentsController(IShipmentService shipmentService, NexLogixDbContext db)
     {
         _shipmentService = shipmentService;
+        _db = db;
     }
 
     /// <summary>Get paginated list of shipments.</summary>
     [HttpGet]
     [ProducesResponseType(typeof(IEnumerable<ShipmentDto>), 200)]
     public async Task<IActionResult> GetAll(
-        [FromQuery] int    page     = 1,
-        [FromQuery] int    pageSize = 50,
-        [FromQuery] string? status  = null,
-        [FromQuery] string? hub     = null)
+        [FromQuery] int     page     = 1,
+        [FromQuery] int     pageSize = 50,
+        [FromQuery] string? status   = null,
+        [FromQuery] string? hub      = null)
     {
         var shipments = await _shipmentService.GetShipmentsAsync(page, pageSize, status, hub);
         return Ok(shipments);
@@ -75,23 +80,82 @@ public class ShipmentsController : ControllerBase
         }
     }
 
-    /// <summary>Commit counterfactual route optimization and push manifest to driver.</summary>
+    /// <summary>Commit counterfactual route optimization and persist updates to MySQL.</summary>
     [HttpPost("routes/commit-dispatch")]
     [ProducesResponseType(200)]
     public async Task<IActionResult> CommitRouteDispatch([FromBody] CommitDispatchDto dto)
     {
-        // Update shipments on this route to Optimized / Dispatched in database
-        var routeQuery = dto.RouteName ?? "Route R-042";
+        var rawRoute = dto.RouteName ?? "Route R-042";
+        var routeCode = rawRoute.Replace("Route ", "", StringComparison.OrdinalIgnoreCase).Trim();
+
+        var interventions = dto.InterventionsApplied ?? new List<string>();
+        var hasTimeShift = interventions.Any(i => i.Contains("Shift", StringComparison.OrdinalIgnoreCase));
+        var hasResolution = interventions.Any(i =>
+            i.Contains("Locker", StringComparison.OrdinalIgnoreCase) ||
+            i.Contains("Smart-Link", StringComparison.OrdinalIgnoreCase));
+
+        double parsedRisk = 15.0;
+        if (!string.IsNullOrWhiteSpace(dto.RiskAfter))
+        {
+            var cleaned = dto.RiskAfter.Replace("%", "").Trim();
+            if (double.TryParse(cleaned, NumberStyles.Float, CultureInfo.InvariantCulture, out var val))
+                parsedRisk = Math.Clamp(val, 0.0, 100.0);
+        }
+
+        var newRiskLevel = parsedRisk >= 70.0 ? "Critical" : (parsedRisk >= 45.0 ? "Moderate" : "Stable");
+
+        var routeEntity = await _db.Routes
+            .FirstOrDefaultAsync(r => r.RouteCode == routeCode);
+
+        if (routeEntity != null)
+            routeEntity.Status = "Optimized";
+
+        var routeShipments = await _db.Shipments
+            .Include(s => s.Route)
+            .Include(s => s.Exceptions)
+            .Where(s =>
+                (s.Route != null && s.Route.RouteCode == routeCode) ||
+                (s.OriginAddress != null && s.OriginAddress.Contains(routeCode)))
+            .ToListAsync();
+
+        var resolvedExceptionsCount = 0;
+        foreach (var shipment in routeShipments)
+        {
+            shipment.Status = "Optimized · Dispatched";
+            shipment.RiskScore = parsedRisk;
+            shipment.RiskLevel = newRiskLevel;
+
+            if (hasTimeShift)
+                shipment.ScheduledDelivery = shipment.ScheduledDelivery.AddHours(1);
+
+            if (hasResolution)
+            {
+                foreach (var ex in shipment.Exceptions.Where(e => !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ex.Status = "Resolved";
+                    ex.ResolvedAt = DateTime.UtcNow;
+                    ex.Description = string.IsNullOrWhiteSpace(ex.Description)
+                        ? $"[Resolved via Route Simulator on {routeCode}]"
+                        : $"{ex.Description} | [Resolved via Route Simulator on {routeCode}]";
+                    resolvedExceptionsCount++;
+                }
+            }
+        }
+
+        await _db.SaveChangesAsync();
+
         return Ok(new
         {
             success = true,
-            message = $"Optimized route manifest committed and dispatched to Driver {dto.DriverName ?? "Fleet Driver"}.",
+            message = $"Committed {routeCode} in MySQL: updated {routeShipments.Count} shipment(s) and resolved {resolvedExceptionsCount} exception(s) for Driver {dto.DriverName ?? "Fleet Driver"}.",
             dispatchedAt = DateTime.UtcNow,
-            route = routeQuery,
-            interventionsApplied = dto.InterventionsApplied ?? new List<string>(),
+            route = rawRoute,
+            updatedShipments = routeShipments.Count,
+            resolvedExceptions = resolvedExceptionsCount,
+            interventionsApplied = interventions,
             metrics = new
             {
-                slaBreachRisk = dto.RiskAfter ?? "11%",
+                slaBreachRisk = $"{parsedRisk:F1}%",
                 routeTime = dto.TimeAfter ?? "3h 52m",
                 projectedSavings = dto.CostSavings ?? "+$23.60"
             }

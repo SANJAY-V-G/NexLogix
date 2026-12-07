@@ -27,7 +27,7 @@ import {
   Mail
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { getExceptions, resolveException, reassignException, sendExceptionEmail } from '../../services/shipmentService';
+import { getExceptions, resolveException, reassignException, sendExceptionEmail, getDeliveryRiskPrediction } from '../../services/shipmentService';
 
 const SAMPLE_EXCEPTIONS = [
   {
@@ -103,6 +103,8 @@ export default function ExceptionQueueView({ onTriggerToast }) {
   const [isReassigning, setIsReassigning] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLiveApi, setIsLiveApi] = useState(false);
+  const [mlPrediction, setMlPrediction] = useState(null);
+  const [isLoadingMl, setIsLoadingMl] = useState(false);
 
   // Fetch live delivery exceptions from MySQL via backend API
   const fetchLiveExceptions = async (silent = false) => {
@@ -271,6 +273,29 @@ export default function ExceptionQueueView({ onTriggerToast }) {
     filteredExceptions[0] ||
     exceptionsList[0] ||
     SAMPLE_EXCEPTIONS[0];
+
+  // Fetch live ML prediction (confidence & ranked factors) when Deep Review modal opens
+  useEffect(() => {
+    if (!isReviewModalOpen || !token || !selectedItem?.shipmentId) {
+      setMlPrediction(null);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingMl(true);
+    getDeliveryRiskPrediction(token, selectedItem.shipmentId)
+      .then((data) => {
+        if (!cancelled) setMlPrediction(data);
+      })
+      .catch(() => {
+        if (!cancelled) setMlPrediction(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMl(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isReviewModalOpen, token, selectedItem?.shipmentId]);
 
   // Action: Send Real Email to Customer via SMTP
   const handleSendRealEmail = async () => {
@@ -717,6 +742,40 @@ export default function ExceptionQueueView({ onTriggerToast }) {
               <p className="text-xs text-amber-200/80 leading-relaxed font-medium">
                 {selectedItem.rootCauseDetail}
               </p>
+            </div>
+
+            {/* Live ML Risk Attribution */}
+            <div className="p-4 rounded-xl bg-[#140A07] border border-[#4A281E]/80 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-mono font-extrabold uppercase tracking-wider text-[#FFB500] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  LIVE ML RISK ATTRIBUTION
+                </span>
+                {isLoadingMl ? (
+                  <span className="text-[11px] font-mono text-amber-200/50">Scoring via FastAPI...</span>
+                ) : mlPrediction ? (
+                  <span className="text-[11px] font-mono font-bold text-emerald-400">
+                    Confidence: {mlPrediction.confidence}% · ML Score: {mlPrediction.riskScore}%
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-mono text-amber-200/40">
+                    Stored DB Risk: {selectedItem.riskScore}%
+                  </span>
+                )}
+              </div>
+
+              {mlPrediction?.factors?.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  {mlPrediction.factors.map((factor) => (
+                    <span
+                      key={factor}
+                      className="px-2.5 py-1 rounded-lg bg-[#23120E] border border-[#4A281E] text-[11px] font-semibold text-amber-100"
+                    >
+                      {factor}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Recommended Intervention & SMS Dispatch Simulator */}

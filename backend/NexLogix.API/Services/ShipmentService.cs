@@ -138,6 +138,7 @@ public class ShipmentService : IShipmentService
 
             var scorePct = ml.RiskScorePct > 0 ? ml.RiskScorePct : Math.Round(ml.RiskScore * 100.0, 1);
             shipment.RiskScore = scorePct;
+            shipment.PredictedRiskScore = scorePct;
             shipment.RiskLevel = ml.RiskLevel;
 
             if (scorePct >= 80.0)
