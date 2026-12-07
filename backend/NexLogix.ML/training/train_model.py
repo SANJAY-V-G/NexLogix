@@ -1,19 +1,20 @@
 """
 train_model.py — NexLogix Delivery Risk Model Training Script
 
-Tech stack: Python + scikit-learn (RandomForestClassifier) + SQLAlchemy + MySQL
+Tech stack: Python + scikit-learn (RandomForestClassifier) + SQLAlchemy + PostgreSQL
 
 Usage:
     python training/train_model.py
 
 The trained model is saved to app/models/risk_model.pkl.
-Loads real historical records from MySQL (`nexlogix` database) and augments
-with synthetic baseline records only when MySQL has fewer than 100 rows.
+Loads real historical records from PostgreSQL (`nexlogix` database) and augments
+with synthetic baseline records only when PostgreSQL has fewer than 100 rows.
 """
 
 from datetime import datetime, timezone
 import os
 import pickle
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -27,54 +28,59 @@ from sklearn.preprocessing import StandardScaler
 from sqlalchemy import create_engine, text
 
 BASE_DIR = Path(__file__).parent.parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 load_dotenv(BASE_DIR / ".env")
+
+from app.db import DEFAULT_DB_URL, normalize_database_url  # noqa: E402
 
 MODEL_OUTPUT = BASE_DIR / "app" / "models" / "risk_model.pkl"
 MODEL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
-DEFAULT_DB_URL = "mysql+pymysql://root:Sanjay%40123@localhost:3306/nexlogix"
 
-
-def fetch_mysql_training_data():
-    """Fetch real shipments, routes, and exceptions from MySQL via SQLAlchemy."""
-    db_url = os.getenv("DATABASE_URL", DEFAULT_DB_URL)
-    engine = create_engine(db_url)
+def fetch_training_data():
+    """Fetch real shipments, routes, and exceptions from PostgreSQL via SQLAlchemy."""
+    db_url = normalize_database_url(os.getenv("DATABASE_URL", DEFAULT_DB_URL))
+    engine = create_engine(db_url, pool_pre_ping=True)
 
     query = text("""
         SELECT
-            s.Id,
-            COALESCE(s.WeightKg, 3.5) AS weight_kg,
-            COALESCE(r.TotalStops * 12.0, 250.0) AS distance_km,
-            GREATEST(1, COALESCE(TIMESTAMPDIFF(DAY, s.CreatedAt, s.ScheduledDelivery), 1)) AS scheduled_days,
+            s."Id",
+            COALESCE(s."WeightKg", 3.5) AS weight_kg,
+            COALESCE(r."TotalStops" * 12.0, 250.0) AS distance_km,
+            GREATEST(
+                1,
+                COALESCE(FLOOR(EXTRACT(EPOCH FROM (s."ScheduledDelivery" - s."CreatedAt")) / 86400.0)::int, 1)
+            ) AS scheduled_days,
             CASE
-                WHEN s.Status LIKE '%delay%' OR s.Status LIKE '%backlog%' THEN 0.72
-                WHEN s.Status LIKE '%hold%' THEN 0.65
+                WHEN s."Status" ILIKE '%delay%' OR s."Status" ILIKE '%backlog%' THEN 0.72
+                WHEN s."Status" ILIKE '%hold%' THEN 0.65
                 ELSE 0.91
             END AS carrier_on_time_rate,
             CASE
-                WHEN MONTH(s.ScheduledDelivery) IN (11, 12) THEN 1
+                WHEN EXTRACT(MONTH FROM s."ScheduledDelivery") IN (11, 12) THEN 1
                 ELSE 0
             END AS is_peak_season,
             CASE
-                WHEN s.Status LIKE '%weather%' OR EXISTS (
-                    SELECT 1 FROM DeliveryExceptions de
-                    WHERE de.ShipmentId = s.Id
-                      AND (de.ExceptionType LIKE '%Weather%' OR de.Description LIKE '%snow%')
+                WHEN s."Status" ILIKE '%weather%' OR EXISTS (
+                    SELECT 1 FROM "DeliveryExceptions" de
+                    WHERE de."ShipmentId" = s."Id"
+                      AND (de."ExceptionType" ILIKE '%Weather%' OR de."Description" ILIKE '%snow%')
                 ) THEN 0.85
                 ELSE 0.15
             END AS weather_risk_score,
             CASE
-                WHEN (s.ActualDelivery IS NOT NULL AND s.ActualDelivery > s.ScheduledDelivery)
-                     OR s.Status LIKE '%delay%'
-                     OR s.Status LIKE '%hold%'
-                     OR s.Status LIKE '%backlog%'
-                     OR COALESCE(s.PredictedRiskScore, s.RiskScore, 0) >= 70
-                     OR EXISTS (SELECT 1 FROM DeliveryExceptions de WHERE de.ShipmentId = s.Id)
+                WHEN (s."ActualDelivery" IS NOT NULL AND s."ActualDelivery" > s."ScheduledDelivery")
+                     OR s."Status" ILIKE '%delay%'
+                     OR s."Status" ILIKE '%hold%'
+                     OR s."Status" ILIKE '%backlog%'
+                     OR COALESCE(s."PredictedRiskScore", s."RiskScore", 0) >= 70
+                     OR EXISTS (SELECT 1 FROM "DeliveryExceptions" de WHERE de."ShipmentId" = s."Id")
                 THEN 1
                 ELSE 0
             END AS is_late_or_failed
-        FROM Shipments s
-        LEFT JOIN DeliveryRoutes r ON s.RouteId = r.Id
+        FROM "Shipments" s
+        LEFT JOIN "DeliveryRoutes" r ON s."RouteId" = r."Id"
     """)
 
     with engine.connect() as conn:
@@ -132,22 +138,22 @@ def train():
 
     X_real, y_real = np.empty((0, 6)), np.empty((0,), dtype=int)
     try:
-        X_real, y_real = fetch_mysql_training_data()
-        print(f"✓ Loaded {len(X_real)} real shipment records from MySQL.")
+        X_real, y_real = fetch_training_data()
+        print(f"✓ Loaded {len(X_real)} real shipment records from PostgreSQL.")
     except Exception as exc:
-        print(f"⚠ Could not connect to MySQL ({exc}). Falling back to synthetic data.")
+        print(f"⚠ Could not connect to PostgreSQL ({exc}). Falling back to synthetic data.")
 
     if len(X_real) >= 100 and len(np.unique(y_real)) == 2:
         X, y = X_real, y_real
-        print("✓ Training 100% on real MySQL historical records.")
+        print("✓ Training 100% on real PostgreSQL historical records.")
     else:
         X_syn, y_syn = generate_synthetic_data(n=1000)
         if len(X_real) > 0:
-            # Upweight real MySQL records so the model prioritizes actual DB patterns
+            # Upweight real PostgreSQL records so the model prioritizes actual DB patterns
             X = np.vstack([X_syn, np.repeat(X_real, 5, axis=0)])
             y = np.concatenate([y_syn, np.repeat(y_real, 5)])
             print(
-                f"✓ Bootstrapped {len(X_real)} real MySQL records (5x weighted) "
+                f"✓ Bootstrapped {len(X_real)} real PostgreSQL records (5x weighted) "
                 f"+ {len(X_syn)} baseline samples for class balance."
             )
         else:

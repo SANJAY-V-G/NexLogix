@@ -14,11 +14,13 @@ public class ExceptionsController : ControllerBase
 {
     private readonly NexLogixDbContext _db;
     private readonly IEmailService _emailService;
+    private readonly IConfiguration _config;
 
-    public ExceptionsController(NexLogixDbContext db, IEmailService emailService)
+    public ExceptionsController(NexLogixDbContext db, IEmailService emailService, IConfiguration config)
     {
         _db = db;
         _emailService = emailService;
+        _config = config;
     }
 
     /// <summary>Get all delivery exceptions, optionally filtered by status.</summary>
@@ -149,7 +151,8 @@ public class ExceptionsController : ControllerBase
         var recipientEmail = dto?.RecipientEmail ?? c?.Email ?? "customer@example.com";
         var recipientName  = c?.Name ?? "Valued Customer";
         var trackingNumber = s?.TrackingNumber ?? $"NLX-{exception.ShipmentId}";
-        var smartLinkUrl   = dto?.SmartLinkUrl ?? $"http://localhost:3000/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
+        var frontendBase   = (_config["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
+        var smartLinkUrl   = dto?.SmartLinkUrl ?? $"{frontendBase}/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
 
         try
         {

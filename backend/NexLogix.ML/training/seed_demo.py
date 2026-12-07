@@ -23,10 +23,10 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 load_dotenv(BASE_DIR / ".env")
 
+from app.db import DEFAULT_DB_URL, normalize_database_url  # noqa: E402
 from training.train_model import train  # noqa: E402
 
-DEFAULT_DB_URL = "mysql+pymysql://root:Sanjay%40123@localhost:3306/nexlogix"
-DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DB_URL)
+DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", DEFAULT_DB_URL))
 DEMO_EMAIL = "sanjay06.gnani@gmail.com"
 
 
@@ -37,13 +37,12 @@ def seed_demo_database():
     print("── NexLogix Demo Reset: Clearing operational tables ───────────")
     with engine.begin() as conn:
         # Preserve Users so current login credentials stay valid
-        user_id = conn.execute(text("SELECT Id FROM Users ORDER BY Id LIMIT 1")).scalar()
+        user_id = conn.execute(text('SELECT "Id" FROM "Users" ORDER BY "Id" LIMIT 1')).scalar()
 
-        conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        for table in ["DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers"]:
-            conn.execute(text(f"DELETE FROM {table}"))
-            conn.execute(text(f"ALTER TABLE {table} AUTO_INCREMENT = 1"))
-        conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        conn.execute(text(
+            'TRUNCATE TABLE "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers" '
+            'RESTART IDENTITY CASCADE'
+        ))
 
         # 1. Seed 4 Regional Hubs
         hubs_data = [
@@ -55,12 +54,12 @@ def seed_demo_database():
         for name, code, loc, bays in hubs_data:
             conn.execute(
                 text(
-                    "INSERT INTO Hubs (Name, Code, Location, TotalBays, CreatedAt) "
+                    'INSERT INTO "Hubs" ("Name", "Code", "Location", "TotalBays", "CreatedAt") '
                     "VALUES (:name, :code, :loc, :bays, :created)"
                 ),
                 {"name": name, "code": code, "loc": loc, "bays": bays, "created": now - timedelta(days=60)},
             )
-        hubs = {r[1]: r[0] for r in conn.execute(text("SELECT Id, Code FROM Hubs")).fetchall()}
+        hubs = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "Code" FROM "Hubs"')).fetchall()}
 
         # 2. Seed 11 Delivery Routes across the 4 Hubs
         routes_data = [
@@ -79,7 +78,7 @@ def seed_demo_database():
         for code, driver, stops, hub_id, status in routes_data:
             conn.execute(
                 text(
-                    "INSERT INTO DeliveryRoutes (RouteCode, DriverName, TotalStops, HubId, Status, CreatedAt) "
+                    'INSERT INTO "DeliveryRoutes" ("RouteCode", "DriverName", "TotalStops", "HubId", "Status", "CreatedAt") '
                     "VALUES (:code, :driver, :stops, :hub_id, :status, :created)"
                 ),
                 {
@@ -91,7 +90,7 @@ def seed_demo_database():
                     "created": now - timedelta(days=45),
                 },
             )
-        routes = {r[1]: r[0] for r in conn.execute(text("SELECT Id, RouteCode FROM DeliveryRoutes")).fetchall()}
+        routes = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "RouteCode" FROM "DeliveryRoutes"')).fetchall()}
 
         # 3. Seed 8 Customers (all using sanjay06.gnani@gmail.com for live Gmail Smart Link demo)
         customers_data = [
@@ -107,7 +106,7 @@ def seed_demo_database():
         for name, email, phone, addr in customers_data:
             conn.execute(
                 text(
-                    "INSERT INTO Customers (Name, Email, Phone, Address, CreatedAt) "
+                    'INSERT INTO "Customers" ("Name", "Email", "Phone", "Address", "CreatedAt") '
                     "VALUES (:name, :email, :phone, :addr, :created)"
                 ),
                 {
@@ -118,7 +117,7 @@ def seed_demo_database():
                     "created": now - timedelta(days=30),
                 },
             )
-        customers = {r[1]: r[0] for r in conn.execute(text("SELECT Id, Name FROM Customers")).fetchall()}
+        customers = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "Name" FROM "Customers"')).fetchall()}
 
         # 4. Seed 16 Curated Shipments spanning all 4 hubs, open exceptions, resolved history, and stable runs
         # Tuple format:
@@ -199,9 +198,9 @@ def seed_demo_database():
         ) in shipments_data:
             conn.execute(
                 text(
-                    "INSERT INTO Shipments "
-                    "(TrackingNumber, Status, ScheduledDelivery, ActualDelivery, OriginAddress, DestinationAddress, "
-                    "WeightKg, RiskScore, PredictedRiskScore, RiskLevel, CustomerId, AssignedUserId, HubId, RouteId, CreatedAt) "
+                    'INSERT INTO "Shipments" '
+                    '("TrackingNumber", "Status", "ScheduledDelivery", "ActualDelivery", "OriginAddress", "DestinationAddress", '
+                    '"WeightKg", "RiskScore", "PredictedRiskScore", "RiskLevel", "CustomerId", "AssignedUserId", "HubId", "RouteId", "CreatedAt") '
                     "VALUES (:tracking, :status, :sched, :actual, :origin, :dest, "
                     ":weight, :risk, :pred_risk, :level, :cust_id, :user_id, :hub_id, :route_id, :created)"
                 ),
@@ -223,7 +222,7 @@ def seed_demo_database():
                     "created": now + created_delta,
                 },
             )
-        shipments = {r[1]: r[0] for r in conn.execute(text("SELECT Id, TrackingNumber FROM Shipments")).fetchall()}
+        shipments = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "TrackingNumber" FROM "Shipments"')).fetchall()}
 
         # 5. Seed 12 Distinct DeliveryExceptions (strictly 1 per shipment, spanning Open / Resolved / Escalated)
         exceptions_data = [
@@ -282,8 +281,8 @@ def seed_demo_database():
         for ship_id, ex_type, desc, status, reported_at, resolved_at in exceptions_data:
             conn.execute(
                 text(
-                    "INSERT INTO DeliveryExceptions "
-                    "(ShipmentId, ExceptionType, Description, Status, ReportedAt, ResolvedAt) "
+                    'INSERT INTO "DeliveryExceptions" '
+                    '("ShipmentId", "ExceptionType", "Description", "Status", "ReportedAt", "ResolvedAt") '
                     "VALUES (:ship_id, :ex_type, :desc, :status, :reported, :resolved)"
                 ),
                 {
@@ -297,11 +296,11 @@ def seed_demo_database():
             )
 
         counts = {
-            tbl: conn.execute(text(f"SELECT COUNT(*) FROM {tbl}")).scalar()
+            tbl: conn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar()
             for tbl in ["Users", "Hubs", "DeliveryRoutes", "Customers", "Shipments", "DeliveryExceptions"]
         }
 
-    print(f"✓ Seeded MySQL demo database: {counts}")
+    print(f"✓ Seeded PostgreSQL demo database: {counts}")
     print("\n── Retraining ML model on fresh demo data ─────────────────────")
     metrics = train()
     print(f"✓ Demo reset & ML sync complete! Accuracy: {metrics['accuracy']}%")
