@@ -183,8 +183,9 @@ public class EmailService : IEmailService
 
       <a href=""{smartLinkUrl}"" class=""btn"" target=""_blank"">Open Smart Link Resolution Portal &rarr;</a>
 
-      <p style=""font-size: 12px; color: #A88B82;"">
-        Direct link: <a href=""{smartLinkUrl}"" style=""color: #FFB500;"">{smartLinkUrl}</a>
+      <p style=""font-size: 12px; color: #A88B82; word-break: break-all;"">
+        Direct link (copy/click if button is blocked):<br>
+        <span style=""color: #FFB500;"">{smartLinkUrl}</span>
       </p>
     </div>
     <div class=""footer"">
