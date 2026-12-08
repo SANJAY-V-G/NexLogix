@@ -36,6 +36,7 @@ public class EmailService : IEmailService
         if (!string.IsNullOrWhiteSpace(brevoApiKey) &&
             !brevoApiKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
         {
+            _logger.LogInformation("Mail sending started via Brevo API to {Email} for shipment {Tracking}.", recipientEmail, trackingNumber);
             return await SendViaBrevoAsync(
                 brevoApiKey, senderEmail, senderName, recipientEmail, recipientName, subject, htmlBody, trackingNumber);
         }

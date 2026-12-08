@@ -15,12 +15,18 @@ public class ExceptionsController : ControllerBase
     private readonly NexLogixDbContext _db;
     private readonly IEmailService _emailService;
     private readonly IConfiguration _config;
+    private readonly ILogger<ExceptionsController> _logger;
 
-    public ExceptionsController(NexLogixDbContext db, IEmailService emailService, IConfiguration config)
+    public ExceptionsController(
+        NexLogixDbContext db,
+        IEmailService emailService,
+        IConfiguration config,
+        ILogger<ExceptionsController> logger)
     {
         _db = db;
         _emailService = emailService;
         _config = config;
+        _logger = logger;
     }
 
     /// <summary>Get all delivery exceptions, optionally filtered by status.</summary>
@@ -154,6 +160,10 @@ public class ExceptionsController : ControllerBase
         var frontendBase   = (_config["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
         var smartLinkUrl   = dto?.SmartLinkUrl ?? $"{frontendBase}/portal/smart-link?track={trackingNumber}&token=nx_{Guid.NewGuid():N}";
 
+        _logger.LogInformation(
+            "Mail sending started for exception {ExceptionId} (tracking {TrackingNumber}) to {RecipientEmail}.",
+            id, trackingNumber, recipientEmail);
+
         try
         {
             await _emailService.SendSmartLinkEmailAsync(
@@ -181,7 +191,7 @@ public class ExceptionsController : ControllerBase
             return StatusCode(500, new
             {
                 success = false,
-                message = $"SMTP Email Dispatch failed: {ex.Message}. Check Gmail App Password settings.",
+                message = $"Email Dispatch failed: {ex.Message}. Check Brevo/SMTP email settings.",
                 recipientEmail
             });
         }
