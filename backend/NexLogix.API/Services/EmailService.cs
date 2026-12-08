@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Mail;
 
 namespace NexLogix.API.Services;
@@ -7,11 +8,13 @@ public class EmailService : IEmailService
 {
     private readonly IConfiguration _config;
     private readonly ILogger<EmailService> _logger;
+    private readonly IHttpClientFactory _httpFactory;
 
-    public EmailService(IConfiguration config, ILogger<EmailService> logger)
+    public EmailService(IConfiguration config, ILogger<EmailService> logger, IHttpClientFactory httpFactory)
     {
         _config = config;
         _logger = logger;
+        _httpFactory = httpFactory;
     }
 
     public async Task<bool> SendSmartLinkEmailAsync(
@@ -22,21 +25,36 @@ public class EmailService : IEmailService
         string description,
         string smartLinkUrl)
     {
+        var senderName = _config["Email:SenderName"] ?? "NexLogix Logistics";
+        var senderEmail = _config["Email:SenderEmail"] ?? "notifications@nexlogix.io";
+        var subject = $"[Action Required] Delivery update for shipment {trackingNumber} - {exceptionType}";
+        var htmlBody = BuildSmartLinkHtml(
+            recipientEmail, recipientName, trackingNumber, exceptionType, description, smartLinkUrl);
+
+        // Prefer Brevo HTTPS API (works on Render free tier where outbound SMTP ports are blocked)
+        var brevoApiKey = _config["Email:BrevoApiKey"];
+        if (!string.IsNullOrWhiteSpace(brevoApiKey) &&
+            !brevoApiKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
+        {
+            return await SendViaBrevoAsync(
+                brevoApiKey, senderEmail, senderName, recipientEmail, recipientName, subject, htmlBody, trackingNumber);
+        }
+
         var smtpHost = _config["Email:SmtpHost"] ?? "smtp.gmail.com";
         var smtpPort = int.Parse(_config["Email:SmtpPort"] ?? "587");
         var enableSsl = bool.Parse(_config["Email:EnableSsl"] ?? "true");
-        var senderName = _config["Email:SenderName"] ?? "NexLogix Logistics";
-        var senderEmail = _config["Email:SenderEmail"] ?? "notifications@nexlogix.io";
         var username = _config["Email:SmtpUsername"];
         var password = _config["Email:SmtpPassword"];
 
         // If credentials are placeholders, log clearly and simulate gracefully
-        if (string.IsNullOrWhiteSpace(username) || 
-            string.IsNullOrWhiteSpace(password) || 
-            username.Contains("your-gmail") || 
-            password.Contains("your-16-char"))
+        if (string.IsNullOrWhiteSpace(username) ||
+            string.IsNullOrWhiteSpace(password) ||
+            username.Contains("your-gmail", StringComparison.OrdinalIgnoreCase) ||
+            username.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase) ||
+            password.Contains("your-16-char", StringComparison.OrdinalIgnoreCase) ||
+            password.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogWarning("Gmail SMTP credentials not configured in appsettings.json. Simulated email dispatch to {Email} for parcel {Tracking}.", recipientEmail, trackingNumber);
+            _logger.LogWarning("Email credentials not configured. Simulated email dispatch to {Email} for parcel {Tracking}.", recipientEmail, trackingNumber);
             return true;
         }
 
@@ -51,7 +69,78 @@ public class EmailService : IEmailService
                 Timeout = 15000
             };
 
-            var htmlBody = $@"
+            using var message = new MailMessage
+            {
+                From = new MailAddress(senderEmail, senderName),
+                Subject = subject,
+                Body = htmlBody,
+                IsBodyHtml = true
+            };
+
+            message.To.Add(new MailAddress(recipientEmail, recipientName));
+
+            await client.SendMailAsync(message);
+            _logger.LogInformation("Real Gmail SMTP email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send Gmail SMTP email to {Email}", recipientEmail);
+            throw;
+        }
+    }
+
+    private async Task<bool> SendViaBrevoAsync(
+        string apiKey,
+        string senderEmail,
+        string senderName,
+        string recipientEmail,
+        string recipientName,
+        string subject,
+        string htmlBody,
+        string trackingNumber)
+    {
+        try
+        {
+            var client = _httpFactory.CreateClient("Brevo");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "v3/smtp/email");
+            request.Headers.Add("api-key", apiKey);
+            request.Headers.Add("accept", "application/json");
+            request.Content = JsonContent.Create(new
+            {
+                sender = new { name = senderName, email = senderEmail },
+                to = new[] { new { name = recipientName, email = recipientEmail } },
+                subject,
+                htmlContent = htmlBody
+            });
+
+            var response = await client.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
+            {
+                var errorBody = await response.Content.ReadAsStringAsync();
+                _logger.LogError("Brevo API failed ({StatusCode}) for {Email}: {Body}", (int)response.StatusCode, recipientEmail, errorBody);
+                throw new HttpRequestException($"Brevo API returned {(int)response.StatusCode}: {errorBody}");
+            }
+
+            _logger.LogInformation("Brevo API email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send Brevo API email to {Email}", recipientEmail);
+            throw;
+        }
+    }
+
+    private static string BuildSmartLinkHtml(
+        string recipientEmail,
+        string recipientName,
+        string trackingNumber,
+        string exceptionType,
+        string description,
+        string smartLinkUrl)
+    {
+        return $@"
 <!DOCTYPE html>
 <html>
 <head>
@@ -104,25 +193,5 @@ public class EmailService : IEmailService
   </div>
 </body>
 </html>";
-
-            using var message = new MailMessage
-            {
-                From = new MailAddress(senderEmail, senderName),
-                Subject = $"[Action Required] Delivery update for shipment {trackingNumber} - {exceptionType}",
-                Body = htmlBody,
-                IsBodyHtml = true
-            };
-
-            message.To.Add(new MailAddress(recipientEmail, recipientName));
-
-            await client.SendMailAsync(message);
-            _logger.LogInformation("Real Gmail SMTP email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to send Gmail SMTP email to {Email}", recipientEmail);
-            throw;
-        }
     }
 }

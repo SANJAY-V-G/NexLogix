@@ -90,6 +90,13 @@ builder.Services.AddHttpClient("MLService", client =>
     client.BaseAddress = new Uri(mlBase);
 });
 
+// HttpClient for Brevo transactional email API (HTTPS port 443)
+builder.Services.AddHttpClient("Brevo", client =>
+{
+    client.BaseAddress = new Uri("https://api.brevo.com/");
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
+
 // ─────────────────────────────────────────────
 // 5. Controllers + Swagger
 // ─────────────────────────────────────────────
