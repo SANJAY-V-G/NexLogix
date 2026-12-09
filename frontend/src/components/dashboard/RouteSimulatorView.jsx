@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   GitBranch,
   RotateCcw,
@@ -23,29 +23,33 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { commitRouteDispatch, getShipments, simulateRouteRisk } from '../../services/shipmentService';
+import { commitRouteDispatch, getShipments, simulateRouteRisk, getHubs } from '../../services/shipmentService';
+import {
+  fetchOsrmRoute,
+  fetchOsrmOptimizedTrip,
+  formatMinutesToDuration
+} from '../../services/osrmRoutingService';
+import LeafletRouteMap from '../maps/LeafletRouteMap';
 
-// Rich, distinct spatial corridor datasets for each dispatch route
+// Rich, distinct spatial corridor datasets with real [lat, lng] coordinates for Leaflet + OSRM
 const ROUTE_CONFIGS = {
   'Route R-042': {
     title: 'Route R-042 · Central Portland Metro',
     driver: 'M. Vance',
     stopsCount: 28,
     corridor: 'Central Downtown / Pearl District',
-    watermarks: ['NW EVERETT ST', 'NW DAVIS ST', 'OAK STREET', 'CENTRAL DISTRICT'],
-    originalPath: 'M 50 60 L 140 60 L 220 110 L 310 110 L 390 70 L 460 120 L 520 180 L 560 250',
-    diversionPath: 'M 220 110 Q 220 220, 310 220 T 460 120',
-    criticalStop: { id: '#NX-084291', stopNumber: '04', cx: 310, cy: 110, name: '1842 Oak St', calloutPos: 'top-10 left-[260px]' },
-    locker: { name: 'Central Station Smart Locker', dist: '0.4 mi away', pos: 'bottom-6 left-[220px]' },
+    hub: { name: 'North Regional Hub - Terminal 4', code: 'T4', lat: 45.5482, lng: -122.6884 },
+    criticalStop: { id: '#NX-084291', stopNumber: '04', name: '1842 Oak St' },
+    locker: { name: 'Central Station Smart Locker', dist: '0.4 mi away', lat: 45.5262, lng: -122.6776 },
     stops: [
-      { num: '01', cx: 50, cy: 60, time: '10:02', address: '420 NW 11th Ave' },
-      { num: '02', cx: 140, cy: 60, time: '10:14', address: '818 NW Flanders St' },
-      { num: '03', cx: 220, cy: 110, time: '10:27', address: '1205 NW Glisan St' },
-      { num: '04', cx: 310, cy: 110, time: '10:39', address: '1842 Oak Street', isCritical: true },
-      { num: '05', cx: 390, cy: 70, time: '10:51', address: '2214 NW Everett St' },
-      { num: '06', cx: 460, cy: 120, time: '11:04', address: '1604 SW Alder St' },
-      { num: '07', cx: 520, cy: 180, time: '11:16', address: '1030 SW Jefferson St' },
-      { num: '08', cx: 560, cy: 250, time: '11:29', address: '1410 SW Morrison St' }
+      { id: '01', num: '01', lat: 45.5261, lng: -122.6822, time: '10:02', address: '420 NW 11th Ave' },
+      { id: '02', num: '02', lat: 45.5256, lng: -122.6791, time: '10:14', address: '818 NW Flanders St' },
+      { id: '03', num: '03', lat: 45.5267, lng: -122.6834, time: '10:27', address: '1205 NW Glisan St' },
+      { id: '04', num: '04', lat: 45.5219, lng: -122.6901, time: '10:39', address: '1842 Oak Street', isCritical: true },
+      { id: '05', num: '05', lat: 45.5252, lng: -122.6952, time: '10:51', address: '2214 NW Everett St' },
+      { id: '06', num: '06', lat: 45.5212, lng: -122.6876, time: '11:04', address: '1604 SW Alder St' },
+      { id: '07', num: '07', lat: 45.5186, lng: -122.6838, time: '11:16', address: '1030 SW Jefferson St' },
+      { id: '08', num: '08', lat: 45.5204, lng: -122.6859, time: '11:29', address: '1410 SW Morrison St' }
     ],
     timeline: [
       { stop: 'Stop 01', time: '10:02', isOptimized: false },
@@ -63,20 +67,18 @@ const ROUTE_CONFIGS = {
     driver: 'K. Torres',
     stopsCount: 32,
     corridor: 'NW Industrial & Rivergate Gateway',
-    watermarks: ['NW FRONT AVE', 'NICOLAI ST', 'YEON AVE', 'PIER 2 LOGISTICS'],
-    originalPath: 'M 40 220 L 110 160 L 190 190 L 270 90 L 360 80 L 440 150 L 510 110 L 570 60',
-    diversionPath: 'M 190 190 Q 230 40, 360 80 T 510 110',
-    criticalStop: { id: '#NX-084176', stopNumber: '04', cx: 270, cy: 90, name: '620 NW Everett St', calloutPos: 'top-8 left-[220px]' },
-    locker: { name: 'Rivergate Depot 24/7 Vault', dist: '0.6 mi away', pos: 'bottom-8 left-[180px]' },
+    hub: { name: 'North Regional Hub - Terminal 4', code: 'T4', lat: 45.5565, lng: -122.7122 },
+    criticalStop: { id: '#NX-084176', stopNumber: '04', name: '620 NW Everett St' },
+    locker: { name: 'Rivergate Depot 24/7 Vault', dist: '0.6 mi away', lat: 45.5318, lng: -122.6915 },
     stops: [
-      { num: '01', cx: 40, cy: 220, time: '09:45', address: '3100 NW Front Ave' },
-      { num: '02', cx: 110, cy: 160, time: '09:58', address: '2410 NW 26th Ave' },
-      { num: '03', cx: 190, cy: 190, time: '10:12', address: '1850 NW Nicolai St' },
-      { num: '04', cx: 270, cy: 90, time: '10:28', address: '620 NW Everett St', isCritical: true },
-      { num: '05', cx: 360, cy: 80, time: '10:44', address: '1420 NW 17th Ave' },
-      { num: '06', cx: 440, cy: 150, time: '10:59', address: '890 NW 13th Ave' },
-      { num: '07', cx: 510, cy: 110, time: '11:15', address: '450 NW 9th Ave' },
-      { num: '08', cx: 570, cy: 60, time: '11:32', address: '120 NW Broadway' }
+      { id: '01', num: '01', lat: 45.5458, lng: -122.7070, time: '09:45', address: '3100 NW Front Ave' },
+      { id: '02', num: '02', lat: 45.5396, lng: -122.7045, time: '09:58', address: '2410 NW 26th Ave' },
+      { id: '03', num: '03', lat: 45.5349, lng: -122.6982, time: '10:12', address: '1850 NW Nicolai St' },
+      { id: '04', num: '04', lat: 45.5252, lng: -122.6770, time: '10:28', address: '620 NW Everett St', isCritical: true },
+      { id: '05', num: '05', lat: 45.5314, lng: -122.6884, time: '10:44', address: '1420 NW 17th Ave' },
+      { id: '06', num: '06', lat: 45.5284, lng: -122.6845, time: '10:59', address: '890 NW 13th Ave' },
+      { id: '07', num: '07', lat: 45.5261, lng: -122.6801, time: '11:15', address: '450 NW 9th Ave' },
+      { id: '08', num: '08', lat: 45.5240, lng: -122.6779, time: '11:32', address: '120 NW Broadway' }
     ],
     timeline: [
       { stop: 'Stop 01', time: '09:45', isOptimized: false },
@@ -94,20 +96,18 @@ const ROUTE_CONFIGS = {
     driver: 'J. Sterling',
     stopsCount: 24,
     corridor: 'SE Belmont & Hawthorne Boulevard',
-    watermarks: ['SE BELMONT ST', 'HAWTHORNE BLVD', 'GRAND AVE', 'INNER EASTSIDE'],
-    originalPath: 'M 50 140 L 120 80 L 210 130 L 280 230 L 370 200 L 450 120 L 520 70 L 560 150',
-    diversionPath: 'M 210 130 Q 320 100, 450 120',
-    criticalStop: { id: '#NX-083958', stopNumber: '04', cx: 280, cy: 230, name: '915 SE Belmont St', calloutPos: 'bottom-12 left-[230px]' },
-    locker: { name: 'Eastside Hub Express Pod', dist: '0.3 mi away', pos: 'top-10 left-[300px]' },
+    hub: { name: 'North Regional Hub - Terminal 4', code: 'T4', lat: 45.5228, lng: -122.6688 },
+    criticalStop: { id: '#NX-083958', stopNumber: '04', name: '915 SE Belmont St' },
+    locker: { name: 'Eastside Hub Express Pod', dist: '0.3 mi away', lat: 45.5145, lng: -122.6512 },
     stops: [
-      { num: '01', cx: 50, cy: 140, time: '10:10', address: '110 SE Water Ave' },
-      { num: '02', cx: 120, cy: 80, time: '10:25', address: '425 SE MLK Jr Blvd' },
-      { num: '03', cx: 210, cy: 130, time: '10:38', address: '720 SE Grand Ave' },
-      { num: '04', cx: 280, cy: 230, time: '10:54', address: '915 SE Belmont St', isCritical: true },
-      { num: '05', cx: 370, cy: 200, time: '11:08', address: '1402 SE Morrison St' },
-      { num: '06', cx: 450, cy: 120, time: '11:21', address: '1820 SE Hawthorne Blvd' },
-      { num: '07', cx: 520, cy: 70, time: '11:35', address: '2240 SE Market St' },
-      { num: '08', cx: 560, cy: 150, time: '11:49', address: '2805 SE Division St' }
+      { id: '01', num: '01', lat: 45.5184, lng: -122.6656, time: '10:10', address: '110 SE Water Ave' },
+      { id: '02', num: '02', lat: 45.5190, lng: -122.6615, time: '10:25', address: '425 SE MLK Jr Blvd' },
+      { id: '03', num: '03', lat: 45.5172, lng: -122.6606, time: '10:38', address: '720 SE Grand Ave' },
+      { id: '04', num: '04', lat: 45.5166, lng: -122.6562, time: '10:54', address: '915 SE Belmont St', isCritical: true },
+      { id: '05', num: '05', lat: 45.5174, lng: -122.6510, time: '11:08', address: '1402 SE Morrison St' },
+      { id: '06', num: '06', lat: 45.5122, lng: -122.6468, time: '11:21', address: '1820 SE Hawthorne Blvd' },
+      { id: '07', num: '07', lat: 45.5096, lng: -122.6425, time: '11:35', address: '2240 SE Market St' },
+      { id: '08', num: '08', lat: 45.5049, lng: -122.6368, time: '11:49', address: '2805 SE Division St' }
     ],
     timeline: [
       { stop: 'Stop 01', time: '10:10', isOptimized: false },
@@ -125,20 +125,18 @@ const ROUTE_CONFIGS = {
     driver: 'L. Nguyen',
     stopsCount: 36,
     corridor: 'NE Broadway, Lloyd & Airport Concourse',
-    watermarks: ['NE BROADWAY', 'LLOYD CENTER', 'SANDY BLVD', 'AIRPORT ARTERIAL'],
-    originalPath: 'M 60 70 L 150 140 L 220 70 L 320 160 L 410 240 L 480 170 L 530 90 L 570 170',
-    diversionPath: 'M 220 70 Q 360 40, 480 170',
-    criticalStop: { id: '#NX-084305', stopNumber: '04', cx: 320, cy: 160, name: '247 NE Broadway', calloutPos: 'top-20 left-[270px]' },
-    locker: { name: 'Lloyd Center Station Locker', dist: '0.5 mi away', pos: 'bottom-6 left-[280px]' },
+    hub: { name: 'North Regional Hub - Terminal 4', code: 'T4', lat: 45.5335, lng: -122.6695 },
+    criticalStop: { id: '#NX-084305', stopNumber: '04', name: '247 NE Broadway' },
+    locker: { name: 'Lloyd Center Station Locker', dist: '0.5 mi away', lat: 45.5326, lng: -122.6534 },
     stops: [
-      { num: '01', cx: 60, cy: 70, time: '09:30', address: '800 NE Oregon St' },
-      { num: '02', cx: 150, cy: 140, time: '09:44', address: '1220 NE Multnomah St' },
-      { num: '03', cx: 220, cy: 70, time: '09:59', address: '1605 NE Weidler St' },
-      { num: '04', cx: 320, cy: 160, time: '10:15', address: '247 NE Broadway', isCritical: true },
-      { num: '05', cx: 410, cy: 240, time: '10:32', address: '2910 NE Sandy Blvd' },
-      { num: '06', cx: 480, cy: 170, time: '10:48', address: '3405 NE Fremont St' },
-      { num: '07', cx: 530, cy: 90, time: '11:05', address: '4210 NE Prescott St' },
-      { num: '08', cx: 570, cy: 170, time: '11:22', address: '5100 NE Airport Way' }
+      { id: '01', num: '01', lat: 45.5288, lng: -122.6572, time: '09:30', address: '800 NE Oregon St' },
+      { id: '02', num: '02', lat: 45.5318, lng: -122.6525, time: '09:44', address: '1220 NE Multnomah St' },
+      { id: '03', num: '03', lat: 45.5341, lng: -122.6492, time: '09:59', address: '1605 NE Weidler St' },
+      { id: '04', num: '04', lat: 45.5350, lng: -122.6632, time: '10:15', address: '247 NE Broadway', isCritical: true },
+      { id: '05', num: '05', lat: 45.5290, lng: -122.6352, time: '10:32', address: '2910 NE Sandy Blvd' },
+      { id: '06', num: '06', lat: 45.5483, lng: -122.6295, time: '10:48', address: '3405 NE Fremont St' },
+      { id: '07', num: '07', lat: 45.5558, lng: -122.6202, time: '11:05', address: '4210 NE Prescott St' },
+      { id: '08', num: '08', lat: 45.5734, lng: -122.6114, time: '11:22', address: '5100 NE Airport Way' }
     ],
     timeline: [
       { stop: 'Stop 01', time: '09:30', isOptimized: false },
@@ -161,14 +159,60 @@ const DEFAULT_INTERVENTIONS = {
 
 const STORAGE_KEY = 'nexlogix_route_interventions';
 
-export default function RouteSimulatorView({ onTriggerToast }) {
+const FALLBACK_ROUTES = [
+  { routeCode: 'R-042', driverName: 'M. Vance', totalStops: 28, hubName: 'North Regional Hub - Terminal 4', hubCode: 'TERM-4', hubLocation: 'Portland, OR' },
+  { routeCode: 'R-018', driverName: 'K. Torres', totalStops: 32, hubName: 'North Regional Hub - Terminal 4', hubCode: 'TERM-4', hubLocation: 'Portland, OR' },
+  { routeCode: 'R-031', driverName: 'J. Sterling', totalStops: 24, hubName: 'North Regional Hub - Terminal 4', hubCode: 'TERM-4', hubLocation: 'Portland, OR' },
+  { routeCode: 'R-009', driverName: 'L. Nguyen', totalStops: 36, hubName: 'North Regional Hub - Terminal 4', hubCode: 'TERM-4', hubLocation: 'Portland, OR' }
+];
+
+const HUB_ANCHORS = {
+  'TERM-4': { lat: 45.5482, lng: -122.6884, lockerName: 'Portland Central Smart Locker', lockerLat: 45.5245, lockerLng: -122.6765 },
+  'TERM-2': { lat: 37.7749, lng: -122.4194, lockerName: 'SF Market St Smart Locker', lockerLat: 37.7842, lockerLng: -122.4075 },
+  'HUB-A': { lat: 40.7484, lng: -73.9857, lockerName: 'Midtown 24/7 Parcel Vault', lockerLat: 40.7425, lockerLng: -73.9895 },
+  'WP-DEPOT': { lat: 47.6062, lng: -122.3321, lockerName: 'Seattle Downtown Smart Locker', lockerLat: 47.6115, lockerLng: -122.3372 }
+};
+
+const PARCEL_COORDS = {
+  'NLX-084012': { lat: 45.5186, lng: -122.6838 },
+  'NLX-091402': { lat: 37.7867, lng: -122.4048 },
+  'NLX-091518': { lat: 37.7798, lng: -122.4112 },
+  'NLX-091629': { lat: 37.7609, lng: -122.4350 },
+  'NLX-073104': { lat: 40.7484, lng: -73.9857 },
+  'NLX-073289': { lat: 40.7438, lng: -73.9949 },
+  'NLX-073215': { lat: 40.7058, lng: -74.0085 },
+  'NLX-073268': { lat: 40.7414, lng: -73.9870 },
+  'NLX-073412': { lat: 40.7066, lng: -74.0074 },
+  'NLX-062890': { lat: 47.6080, lng: -122.3337 },
+  'NLX-062912': { lat: 47.6054, lng: -122.3324 },
+  'NLX-062944': { lat: 47.6152, lng: -122.3401 },
+  'NLX-063011': { lat: 47.6205, lng: -122.3493 }
+};
+
+function normalizeRouteCode(code) {
+  if (!code) return 'R-042';
+  return code.replace(/^Route\s+/i, '').trim() || 'R-042';
+}
+
+export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = null }) {
   const { token } = useAuth();
 
-  const [selectedRoute, setSelectedRoute] = useState('Route R-042 · Driver: M. Vance · 28 Stops');
+  const [dbRoutes, setDbRoutes] = useState(FALLBACK_ROUTES);
+  const [selectedRouteCode, setSelectedRouteCode] = useState(() => normalizeRouteCode(initialRouteCode));
   const [isRouteDropdownOpen, setIsRouteDropdownOpen] = useState(false);
   const [isCommitting, setIsCommitting] = useState(false);
   const [liveParcels, setLiveParcels] = useState([]);
   const [mlSimulation, setMlSimulation] = useState(null);
+  const [selectedStopId, setSelectedStopId] = useState(null);
+  const [osrmBaseline, setOsrmBaseline] = useState({ coordinates: [], distanceKm: 0, durationMin: 0, isLiveOsrm: false });
+  const [osrmOptimized, setOsrmOptimized] = useState({ coordinates: [], distanceKm: 0, durationMin: 0, isLiveOsrm: false });
+  const [isLoadingOsrm, setIsLoadingOsrm] = useState(false);
+
+  useEffect(() => {
+    if (initialRouteCode) {
+      setSelectedRouteCode(normalizeRouteCode(initialRouteCode));
+    }
+  }, [initialRouteCode]);
 
   // Per-route interventions persisted in localStorage so switching routes preserves each route's config
   const [interventionsByRoute, setInterventionsByRoute] = useState(() => {
@@ -180,23 +224,47 @@ export default function RouteSimulatorView({ onTriggerToast }) {
     }
   });
 
-  const activeRouteKey = selectedRoute.split(' · ')[0] || 'Route R-042';
+  const activeRouteMeta = useMemo(() => {
+    return (
+      dbRoutes.find((r) => r.routeCode.toLowerCase() === selectedRouteCode.toLowerCase()) ||
+      dbRoutes[0] ||
+      FALLBACK_ROUTES[0]
+    );
+  }, [dbRoutes, selectedRouteCode]);
+
+  const activeRouteKey = `Route ${activeRouteMeta.routeCode}`;
+  const selectedRoute = `Route ${activeRouteMeta.routeCode} · Driver: ${activeRouteMeta.driverName || 'Unassigned'} · ${activeRouteMeta.totalStops} Stops`;
   const interventions = interventionsByRoute[activeRouteKey] || DEFAULT_INTERVENTIONS;
 
-  const routes = [
-    'Route R-042 · Driver: M. Vance · 28 Stops',
-    'Route R-018 · Driver: K. Torres · 32 Stops',
-    'Route R-031 · Driver: J. Sterling · 24 Stops',
-    'Route R-009 · Driver: L. Nguyen · 36 Stops',
-  ];
-
-  // Fetch live route shipments from MySQL
+  // Fetch live routes (with current mapped drivers) and shipments from backend
   const loadRouteData = async () => {
     if (!token) return;
     try {
-      const data = await getShipments(token, { pageSize: 50 });
-      if (Array.isArray(data)) {
-        setLiveParcels(data);
+      const [hubsRes, shipmentsRes] = await Promise.all([
+        getHubs(token).catch(() => null),
+        getShipments(token, { pageSize: 200 }).catch(() => null)
+      ]);
+
+      if (Array.isArray(hubsRes) && hubsRes.length > 0) {
+        const flattened = hubsRes.flatMap((h) =>
+          (h.routes || []).map((r) => ({
+            id: r.id,
+            routeCode: r.routeCode,
+            driverName: r.driverName || 'Unassigned',
+            totalStops: r.totalStops ?? 24,
+            status: r.status || 'Active',
+            hubName: h.name,
+            hubCode: h.code,
+            hubLocation: h.location
+          }))
+        );
+        if (flattened.length > 0) {
+          setDbRoutes(flattened);
+        }
+      }
+
+      if (Array.isArray(shipmentsRes)) {
+        setLiveParcels(shipmentsRes);
       }
     } catch (err) {
       console.warn('Could not fetch route shipments:', err.message);
@@ -205,6 +273,26 @@ export default function RouteSimulatorView({ onTriggerToast }) {
 
   useEffect(() => {
     loadRouteData();
+
+    let channel = null;
+    try {
+      channel = new BroadcastChannel('nexlogix-sync');
+      channel.onmessage = (event) => {
+        if (
+          event?.data?.type === 'DRIVER_ROUTE_UPDATED' ||
+          event?.data?.type === 'EXCEPTION_REASSIGNED' ||
+          event?.data?.type === 'EXCEPTION_RESOLVED'
+        ) {
+          loadRouteData();
+        }
+      };
+    } catch {
+      // Ignore unsupported BroadcastChannel
+    }
+
+    return () => {
+      if (channel) channel.close();
+    };
   }, [token]);
 
   const activeInterventionCount = Object.values(interventions).filter(Boolean).length;
@@ -269,8 +357,20 @@ export default function RouteSimulatorView({ onTriggerToast }) {
       if (onTriggerToast) {
         onTriggerToast(
           commitRes?.message ||
-            `Success: Optimized manifest for ${routeCode} committed & pushed to Driver ${driverName}'s handheld telematics.`
+          `Success: Optimized manifest for ${routeCode} committed & pushed to Driver ${driverName}'s handheld telematics.`
         );
+      }
+      try {
+        const channel = new BroadcastChannel('nexlogix-sync');
+        channel.postMessage({
+          type: 'ROUTE_OPTIMIZED_COMMITTED',
+          routeCode: activeRouteKey.replace(/^Route\s+/i, '').trim(),
+          driverName,
+          interventionsApplied: appliedList
+        });
+        channel.close();
+      } catch {
+        // Ignore if BroadcastChannel is unsupported
       }
       await loadRouteData();
     } catch (err) {
@@ -355,14 +455,135 @@ export default function RouteSimulatorView({ onTriggerToast }) {
     }
   };
 
-  const currentConfig = ROUTE_CONFIGS[activeRouteKey] || ROUTE_CONFIGS['Route R-042'];
-
-  const shortRouteCode = activeRouteKey.replace(/^Route\s+/i, '').trim();
-  const routeParcels = liveParcels.filter(
-    (p) =>
-      p.routeCode === shortRouteCode ||
-      p.originAddress?.includes(shortRouteCode)
+  const shortRouteCode = activeRouteMeta.routeCode;
+  const routeParcels = useMemo(
+    () =>
+      liveParcels.filter(
+        (p) =>
+          p.routeCode === shortRouteCode ||
+          p.originAddress?.includes(shortRouteCode)
+      ),
+    [liveParcels, shortRouteCode]
   );
+
+  const currentConfig = useMemo(() => {
+    const preset = ROUTE_CONFIGS[activeRouteKey];
+    if (preset) {
+      return {
+        ...preset,
+        driver: activeRouteMeta.driverName || preset.driver,
+        stopsCount: activeRouteMeta.totalStops || preset.stopsCount
+      };
+    }
+
+    const anchor = HUB_ANCHORS[activeRouteMeta.hubCode] || HUB_ANCHORS['TERM-4'];
+    const dynamicStops =
+      routeParcels.length > 0
+        ? routeParcels.map((p, idx) => {
+            const known = PARCEL_COORDS[p.trackingNumber];
+            const angle = (idx + 1) * 0.85;
+            const radius = 0.011 + idx * 0.004;
+            const lat = known?.lat ?? anchor.lat + Math.sin(angle) * radius - 0.008;
+            const lng = known?.lng ?? anchor.lng + Math.cos(angle) * radius;
+            const eta = p.scheduledDelivery
+              ? new Date(p.scheduledDelivery).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : `${10 + idx}:00`;
+            return {
+              id: String(idx + 1).padStart(2, '0'),
+              num: String(idx + 1).padStart(2, '0'),
+              lat,
+              lng,
+              time: eta,
+              address: p.destinationAddress || `Stop ${idx + 1}`,
+              isCritical: (p.riskScore ?? 0) >= 75 || idx === 0
+            };
+          })
+        : [
+            { id: '01', num: '01', lat: anchor.lat - 0.008, lng: anchor.lng + 0.007, time: '10:05', address: `${activeRouteMeta.hubLocation || 'Metro'} Stop 01` },
+            { id: '02', num: '02', lat: anchor.lat - 0.014, lng: anchor.lng + 0.014, time: '10:22', address: `${activeRouteMeta.hubLocation || 'Metro'} Stop 02`, isCritical: true },
+            { id: '03', num: '03', lat: anchor.lat - 0.019, lng: anchor.lng + 0.005, time: '10:40', address: `${activeRouteMeta.hubLocation || 'Metro'} Stop 03` }
+          ];
+
+    const crit = dynamicStops.find((s) => s.isCritical) || dynamicStops[0];
+    const critParcel = routeParcels.find((p) => (p.riskScore ?? 0) >= 75) || routeParcels[0];
+
+    return {
+      title: `Route ${activeRouteMeta.routeCode} · ${activeRouteMeta.hubName || 'Regional Corridor'}`,
+      driver: activeRouteMeta.driverName || 'Unassigned',
+      stopsCount: activeRouteMeta.totalStops || dynamicStops.length,
+      corridor: activeRouteMeta.hubLocation || activeRouteMeta.hubName || 'Regional Corridor',
+      hub: {
+        name: activeRouteMeta.hubName || 'Dispatch Hub',
+        code: activeRouteMeta.hubCode || 'HUB',
+        lat: anchor.lat,
+        lng: anchor.lng
+      },
+      criticalStop: {
+        id: critParcel?.trackingNumber || `#NX-${activeRouteMeta.routeCode}`,
+        stopNumber: crit?.num || '01',
+        name: crit?.address || 'Primary Stop'
+      },
+      locker: {
+        name: anchor.lockerName,
+        dist: '0.4 mi away',
+        lat: anchor.lockerLat,
+        lng: anchor.lockerLng
+      },
+      stops: dynamicStops,
+      timeline: dynamicStops.map((s) => ({
+        stop: `Stop ${s.num}`,
+        time: s.time,
+        isOptimized: Boolean(s.isCritical)
+      }))
+    };
+  }, [activeRouteKey, activeRouteMeta, routeParcels]);
+
+  const osrmRequestKey = useMemo(() => {
+    const stopsKey = currentConfig.stops.map((s) => `${s.lat.toFixed(4)},${s.lng.toFixed(4)}`).join(';');
+    return `${activeRouteKey}|${currentConfig.hub.lat},${currentConfig.hub.lng}|${stopsKey}|${currentConfig.locker?.lat},${currentConfig.locker?.lng}|${interventions.redirectLocker}|${interventions.shiftCommercial}`;
+  }, [activeRouteKey, currentConfig, interventions.redirectLocker, interventions.shiftCommercial]);
+
+  // Fetch road-snapped baseline & optimized OSRM routes only when coordinates or interventions actually change
+  useEffect(() => {
+    let cancelled = false;
+    const baseWaypoints = [
+      { lat: currentConfig.hub.lat, lng: currentConfig.hub.lng },
+      ...currentConfig.stops.map((s) => ({ lat: s.lat, lng: s.lng }))
+    ];
+
+    const optimizedStops = interventions.redirectLocker
+      ? currentConfig.stops.map((s) =>
+        s.isCritical
+          ? { lat: currentConfig.locker.lat, lng: currentConfig.locker.lng }
+          : { lat: s.lat, lng: s.lng }
+      )
+      : currentConfig.stops.map((s) => ({ lat: s.lat, lng: s.lng }));
+
+    const optWaypoints = [
+      { lat: currentConfig.hub.lat, lng: currentConfig.hub.lng },
+      ...optimizedStops
+    ];
+
+    setIsLoadingOsrm(true);
+    Promise.all([
+      fetchOsrmRoute(baseWaypoints),
+      interventions.shiftCommercial
+        ? fetchOsrmOptimizedTrip(optWaypoints)
+        : fetchOsrmRoute(optWaypoints)
+    ])
+      .then(([baseRes, optRes]) => {
+        if (cancelled) return;
+        setOsrmBaseline(baseRes);
+        setOsrmOptimized(optRes);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingOsrm(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [osrmRequestKey]);
 
   // Live ML counterfactual simulation via POST /api/predictions/simulate -> POST /predict/
   useEffect(() => {
@@ -394,30 +615,51 @@ export default function RouteSimulatorView({ onTriggerToast }) {
   ]);
 
   const baseOutcomes = getOutcomes();
+  const showDiversion = Boolean(interventions.redirectLocker || interventions.shiftCommercial);
+  const osrmTimeSavedMin =
+    showDiversion && osrmBaseline.durationMin > 0 && osrmOptimized.durationMin > 0
+      ? osrmBaseline.durationMin - osrmOptimized.durationMin
+      : 0;
+  const osrmDistDeltaKm =
+    showDiversion && osrmBaseline.distanceKm > 0 && osrmOptimized.distanceKm > 0
+      ? Number((osrmBaseline.distanceKm - osrmOptimized.distanceKm).toFixed(1))
+      : 0;
+
   const outcomes = mlSimulation?.mlPowered
     ? {
-        ...baseOutcomes,
-        riskBefore: `${mlSimulation.riskBeforePct}%`,
-        riskAfter: activeInterventionCount === 0 ? `${mlSimulation.riskBeforePct}%` : `${mlSimulation.riskAfterPct}%`,
-        riskDelta:
-          activeInterventionCount === 0
-            ? '0% (No Change)'
-            : `${mlSimulation.riskDeltaPct > 0 ? '+' : ''}${mlSimulation.riskDeltaPct}% Risk (ML)`,
-        costBefore: mlSimulation.costBefore || baseOutcomes.costBefore,
-        costAfter:
-          activeInterventionCount === 0
-            ? mlSimulation.costBefore || baseOutcomes.costBefore
-            : mlSimulation.costAfter || baseOutcomes.costAfter,
-        costDelta:
-          activeInterventionCount === 0
-            ? '$0.00 Net Savings'
-            : mlSimulation.costDelta || baseOutcomes.costDelta
-      }
+      ...baseOutcomes,
+      riskBefore: `${mlSimulation.riskBeforePct}%`,
+      riskAfter: activeInterventionCount === 0 ? `${mlSimulation.riskBeforePct}%` : `${mlSimulation.riskAfterPct}%`,
+      riskDelta:
+        activeInterventionCount === 0
+          ? '0% (No Change)'
+          : `${mlSimulation.riskDeltaPct > 0 ? '+' : ''}${mlSimulation.riskDeltaPct}% Risk (ML)`,
+      timeBefore: osrmBaseline.durationMin > 0 ? formatMinutesToDuration(osrmBaseline.durationMin) : baseOutcomes.timeBefore,
+      timeAfter:
+        showDiversion && osrmOptimized.durationMin > 0
+          ? formatMinutesToDuration(osrmOptimized.durationMin)
+          : osrmBaseline.durationMin > 0
+            ? formatMinutesToDuration(osrmBaseline.durationMin)
+            : baseOutcomes.timeAfter,
+      timeDelta:
+        osrmTimeSavedMin > 0
+          ? `-${osrmTimeSavedMin} mins (${osrmDistDeltaKm > 0 ? `-${osrmDistDeltaKm} km` : 'OSRM'})`
+          : baseOutcomes.timeDelta,
+      costBefore: mlSimulation.costBefore || baseOutcomes.costBefore,
+      costAfter:
+        activeInterventionCount === 0
+          ? mlSimulation.costBefore || baseOutcomes.costBefore
+          : mlSimulation.costAfter || baseOutcomes.costAfter,
+      costDelta:
+        activeInterventionCount === 0
+          ? '$0.00 Net Savings'
+          : mlSimulation.costDelta || baseOutcomes.costDelta
+    }
     : baseOutcomes;
 
   return (
     <div className="space-y-6 md:space-y-8">
-      
+
       {/* ─────────────────────────────────────────────────────────────
           1. Page Header Row
          ───────────────────────────────────────────────────────────── */}
@@ -436,7 +678,7 @@ export default function RouteSimulatorView({ onTriggerToast }) {
           2. Route Context & Simulation Control Bar
          ───────────────────────────────────────────────────────────── */}
       <div className="p-4 rounded-2xl bg-[#23120E] border border-[#4A281E] shadow-xl flex flex-wrap items-center justify-between gap-4">
-        
+
         {/* Left Route Selector & Status */}
         <div className="flex items-center gap-4 flex-wrap">
           <div className="relative">
@@ -451,24 +693,32 @@ export default function RouteSimulatorView({ onTriggerToast }) {
             </button>
 
             {isRouteDropdownOpen && (
-              <div className="absolute left-0 mt-2 w-80 rounded-xl bg-[#23120E] border border-[#4A281E] shadow-2xl py-1.5 z-40 animate-in fade-in zoom-in-95">
-                <div className="px-4 py-2 text-xs uppercase font-extrabold text-amber-200/50 border-b border-[#4A281E]/40">
-                  Select Dispatch Manifest
+              <div className="absolute left-0 mt-2 w-96 max-w-[90vw] rounded-xl bg-[#23120E] border border-[#4A281E] shadow-2xl py-1.5 z-[1000] max-h-80 overflow-y-auto animate-in fade-in zoom-in-95">
+                <div className="px-4 py-2 text-xs uppercase font-extrabold text-amber-200/50 border-b border-[#4A281E]/40 flex items-center justify-between">
+                  <span>Select Dispatch Manifest</span>
+                  <span className="text-[#FFB500]">{dbRoutes.length} routes</span>
                 </div>
-                {routes.map((r) => (
-                  <button
-                    key={r}
-                    onClick={() => {
-                      setSelectedRoute(r);
-                      setIsRouteDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-4 py-2.5 text-xs md:text-sm transition hover:bg-[#351C15] ${
-                      selectedRoute === r ? 'text-[#FFB500] font-bold bg-[#351C15]/60' : 'text-white/80'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
+                {dbRoutes.map((r) => {
+                  const label = `Route ${r.routeCode} · Driver: ${r.driverName || 'Unassigned'} · ${r.totalStops} Stops`;
+                  const isCurrent = r.routeCode === activeRouteMeta.routeCode;
+                  return (
+                    <button
+                      key={r.routeCode}
+                      onClick={() => {
+                        setSelectedRouteCode(r.routeCode);
+                        setIsRouteDropdownOpen(false);
+                      }}
+                      className={`w-full text-left px-4 py-2.5 text-xs md:text-sm transition hover:bg-[#351C15] cursor-pointer ${
+                        isCurrent ? 'text-[#FFB500] font-bold bg-[#351C15]/60' : 'text-white/80'
+                      }`}
+                    >
+                      <div>{label}</div>
+                      {r.hubName && (
+                        <div className="text-[10px] text-amber-200/50 mt-0.5">{r.hubName}</div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -497,10 +747,10 @@ export default function RouteSimulatorView({ onTriggerToast }) {
           3. Main 2-Column Split (~60% Left Spatial Map / ~40% Right Controls)
          ───────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        
+
         {/* ── Left Column: Spatial Corridor & Stop Sequence (60% / 7 cols) ── */}
         <div className="lg:col-span-7 xl:col-span-7 rounded-2xl border border-[#4A281E] bg-[#23120E] shadow-2xl overflow-hidden flex flex-col justify-between">
-          
+
           <div className="p-6">
             {/* Card Header */}
             <div className="flex items-center justify-between pb-4 border-b border-[#4A281E]/60">
@@ -518,113 +768,44 @@ export default function RouteSimulatorView({ onTriggerToast }) {
               </span>
             </div>
 
-            {/* Stylized Urban Grid Map Canvas */}
-            <div className="relative mt-5 rounded-2xl bg-[#140A07] border border-[#4A281E]/80 overflow-hidden min-h-[380px] p-4 flex flex-col justify-between">
-              
-              {/* Subtle Urban Grid Background Texture */}
-              <div
-                className="absolute inset-0 opacity-15 pointer-events-none"
-                style={{
-                  backgroundImage: `linear-gradient(to right, #4A281E 1px, transparent 1px), linear-gradient(to bottom, #4A281E 1px, transparent 1px)`,
-                  backgroundSize: '40px 40px',
-                }}
+            {/* Interactive Leaflet + OpenStreetMap + OSRM Road Map Canvas */}
+            <div className="mt-5 space-y-3">
+              <LeafletRouteMap
+                hub={currentConfig.hub}
+                stops={currentConfig.stops}
+                locker={currentConfig.locker}
+                originalCoordinates={osrmBaseline.coordinates}
+                optimizedCoordinates={osrmOptimized.coordinates}
+                showDiversion={showDiversion}
+                routeDistanceKm={showDiversion && osrmOptimized.distanceKm > 0 ? osrmOptimized.distanceKm : osrmBaseline.distanceKm}
+                routeDurationMin={showDiversion && osrmOptimized.durationMin > 0 ? osrmOptimized.durationMin : osrmBaseline.durationMin}
+                isLiveOsrm={osrmBaseline.isLiveOsrm || osrmOptimized.isLiveOsrm}
+                isLoadingRoute={isLoadingOsrm}
+                selectedStopId={selectedStopId}
+                onSelectStop={setSelectedStopId}
+                enablePlayback={true}
+                heightClass="h-[380px]"
               />
 
-              {/* Dynamic Street Names Watermarks */}
-              {currentConfig.watermarks && currentConfig.watermarks.length >= 4 && (
-                <>
-                  <div className="absolute top-4 left-6 text-[10px] font-mono tracking-widest text-amber-200/20 font-bold uppercase select-none">
-                    {currentConfig.watermarks[0]}
-                  </div>
-                  <div className="absolute top-28 left-44 text-[10px] font-mono tracking-widest text-amber-200/20 font-bold uppercase select-none">
-                    {currentConfig.watermarks[1]}
-                  </div>
-                  <div className="absolute bottom-20 left-12 text-[10px] font-mono tracking-widest text-amber-200/20 font-bold uppercase select-none">
-                    {currentConfig.watermarks[2]}
-                  </div>
-                  <div className="absolute bottom-6 right-8 text-[10px] font-mono tracking-widest text-amber-200/20 font-bold uppercase select-none">
-                    {currentConfig.watermarks[3]}
-                  </div>
-                </>
-              )}
-
-              {/* Interactive SVG Routing Paths Canvas */}
-              <div className="relative w-full h-80 z-10">
-                <svg className="w-full h-full" viewBox="0 0 600 320" fill="none">
-                  <defs>
-                    <linearGradient id="solidPathGrad" x1="0" y1="0" x2="600" y2="300" gradientUnits="userSpaceOnUse">
-                      <stop stopColor="#64748B" />
-                      <stop offset="1" stopColor="#475569" />
-                    </linearGradient>
-
-                    <linearGradient id="emeraldPathGrad" x1="0" y1="0" x2="600" y2="300" gradientUnits="userSpaceOnUse">
-                      <stop stopColor="#10B981" />
-                      <stop offset="1" stopColor="#059669" />
-                    </linearGradient>
-                  </defs>
-
-                  {/* 1. Original Route Path (Solid line connecting stops) */}
-                  <path
-                    d={currentConfig.originalPath}
-                    stroke="#475569"
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    className="opacity-70"
-                  />
-
-                  {/* 2. Proposed Locker Diversion Path (Dashed Emerald Green line) */}
-                  {interventions.redirectLocker && currentConfig.diversionPath && (
-                    <path
-                      d={currentConfig.diversionPath}
-                      stroke="#10B981"
-                      strokeWidth="3.5"
-                      strokeDasharray="6 6"
-                      strokeLinecap="round"
-                      className="animate-[dash_1.5s_linear_infinite]"
-                    />
-                  )}
-
-                  {/* Dynamic Stop Nodes */}
-                  {currentConfig.stops.map((st) => (
-                    <g key={st.num}>
-                      {st.isCritical ? (
-                        <>
-                          <circle cx={st.cx} cy={st.cy} r="18" fill="#450A0A" stroke="#EF4444" strokeWidth="3.5" />
-                          <circle cx={st.cx} cy={st.cy} r="24" fill="none" stroke="#EF4444" strokeWidth="1.5" strokeDasharray="3 3" className="animate-pulse" />
-                          <text x={st.cx} y={st.cy + 5} textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="900" fontFamily="monospace">{st.num}</text>
-                        </>
-                      ) : (
-                        <>
-                          <circle cx={st.cx} cy={st.cy} r="14" fill="#23120E" stroke="#FFB500" strokeWidth="2.5" />
-                          <text x={st.cx} y={st.cy + 5} textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="bold" fontFamily="monospace">{st.num}</text>
-                        </>
-                      )}
-                    </g>
-                  ))}
-                </svg>
-
-                {/* Floating Callout Card for Critical Stop */}
-                <div className={`absolute ${currentConfig.criticalStop.calloutPos || 'top-10 left-[260px]'} bg-[#3B0D0C] border border-rose-500/80 rounded-xl px-3 py-1.5 shadow-2xl shadow-rose-900/50 flex items-center gap-2 text-xs`}>
-                  <ShieldAlert className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                  <div>
+              {/* Critical Stop & Smart Locker Summary Callouts */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-[#3B0D0C]/70 border border-rose-500/50 px-3.5 py-2.5 flex items-center gap-2.5 text-xs">
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                  <div className="min-w-0">
                     <span className="font-mono font-bold text-white">{currentConfig.criticalStop.id}</span>
-                    <span className="text-rose-300 font-semibold block text-[10px]">Stop {currentConfig.criticalStop.stopNumber} · SLA risk</span>
+                    <span className="text-rose-300 font-semibold block text-[11px] truncate">
+                      Stop {currentConfig.criticalStop.stopNumber} · {currentConfig.criticalStop.name} · SLA risk
+                    </span>
                   </div>
                 </div>
 
-                {/* Proposed Parcel Locker Box Highlight */}
                 {interventions.redirectLocker && currentConfig.locker && (
-                  <div className={`absolute ${currentConfig.locker.pos || 'bottom-6 left-[220px]'} bg-[#063327] border border-emerald-400 rounded-xl p-2.5 shadow-xl shadow-emerald-950/60 flex items-center gap-3`}>
-                    <div className="w-8 h-8 rounded-lg bg-emerald-900/80 border border-emerald-400/60 flex items-center justify-center shrink-0">
-                      <Package className="w-4 h-4 text-emerald-300" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-black text-white leading-tight">
-                        {currentConfig.locker.name}
-                      </p>
-                      <p className="text-[10px] text-emerald-300 font-medium">
-                        Smart Parcel Locker · {currentConfig.locker.dist}
+                  <div className="rounded-xl bg-[#063327]/80 border border-emerald-400/60 px-3.5 py-2.5 flex items-center gap-2.5 text-xs">
+                    <Package className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-black text-white truncate">{currentConfig.locker.name}</p>
+                      <p className="text-[11px] text-emerald-300 font-medium">
+                        Smart Locker OSRM Diversion · {currentConfig.locker.dist}
                       </p>
                     </div>
                   </div>
@@ -632,22 +813,21 @@ export default function RouteSimulatorView({ onTriggerToast }) {
               </div>
 
               {/* Map Legend Row */}
-              <div className="pt-3 border-t border-[#4A281E]/50 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200/60 z-10">
-                <div className="flex items-center gap-4">
+              <div className="pt-2 border-t border-[#4A281E]/50 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200/60">
+                <div className="flex flex-wrap items-center gap-4">
                   <span className="flex items-center gap-1.5">
                     <span className="w-4 h-0.5 bg-slate-400 rounded" />
-                    <span>Original route</span>
+                    <span>Original OSRM route</span>
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <span className="w-4 h-0.5 border-b-2 border-emerald-400 border-dashed" />
-                    <span className="text-emerald-400 font-semibold">Proposed locker diversion</span>
+                    <span className="w-4 h-0.5 bg-emerald-400 rounded" />
+                    <span className="text-emerald-400 font-semibold">Optimized / Locker OSRM route</span>
                   </span>
                 </div>
                 <div className="font-mono text-[11px] text-amber-200/50">
-                  8 of {currentConfig.stopsCount || 28} stops shown · {currentConfig.corridor}
+                  {currentConfig.stops.length} of {currentConfig.stopsCount || currentConfig.stops.length} stops mapped · {currentConfig.corridor}
                 </div>
               </div>
-
             </div>
 
             {/* Horizontal Stop Arrival Timeline */}
@@ -662,11 +842,10 @@ export default function RouteSimulatorView({ onTriggerToast }) {
                 {currentConfig.timeline.map((item) => (
                   <div
                     key={item.stop}
-                    className={`rounded-xl p-2.5 text-center border transition ${
-                      item.isOptimized
-                        ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-200 shadow-md shadow-emerald-950/50'
-                        : 'bg-[#180A07] border-[#4A281E]/70 text-amber-100/80'
-                    }`}
+                    className={`rounded-xl p-2.5 text-center border transition ${item.isOptimized
+                      ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-200 shadow-md shadow-emerald-950/50'
+                      : 'bg-[#180A07] border-[#4A281E]/70 text-amber-100/80'
+                      }`}
                   >
                     <p className={`text-[11px] font-bold ${item.isOptimized ? 'text-emerald-300' : 'text-amber-200/50'}`}>
                       {item.stop}
@@ -730,13 +909,12 @@ export default function RouteSimulatorView({ onTriggerToast }) {
                             {parcel.status}
                           </span>
                           <span
-                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black ${
-                              isCritical
-                                ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
-                                : isModerate
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-mono font-black ${isCritical
+                              ? 'bg-rose-950/80 border-rose-500/60 text-rose-300'
+                              : isModerate
                                 ? 'bg-amber-950/80 border-amber-500/60 text-amber-300'
                                 : 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
-                            }`}
+                              }`}
                           >
                             {risk}% {parcel.riskLevel || (isCritical ? 'Critical' : isModerate ? 'Moderate' : 'Stable')}
                           </span>
@@ -754,7 +932,7 @@ export default function RouteSimulatorView({ onTriggerToast }) {
 
         {/* ── Right Column: Stacked Controls & Outcome (40% / 5 cols) ── */}
         <div className="lg:col-span-5 xl:col-span-5 space-y-6">
-          
+
           {/* Top Card — What-if Interventions */}
           <div className="rounded-2xl border border-[#4A281E] bg-[#23120E] p-6 shadow-2xl space-y-5">
             <div>
@@ -768,15 +946,14 @@ export default function RouteSimulatorView({ onTriggerToast }) {
 
             {/* 3 Interactive Checkbox Rows */}
             <div className="space-y-3">
-              
+
               {/* Row 1 */}
               <div
                 onClick={() => toggleIntervention('redirectLocker')}
-                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${
-                  interventions.redirectLocker
-                    ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
-                    : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
-                }`}
+                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${interventions.redirectLocker
+                  ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
+                  : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
+                  }`}
               >
                 <div className="mt-0.5 text-[#FFB500]">
                   {interventions.redirectLocker ? (
@@ -795,11 +972,10 @@ export default function RouteSimulatorView({ onTriggerToast }) {
               {/* Row 2 */}
               <div
                 onClick={() => toggleIntervention('shiftCommercial')}
-                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${
-                  interventions.shiftCommercial
-                    ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
-                    : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
-                }`}
+                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${interventions.shiftCommercial
+                  ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
+                  : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
+                  }`}
               >
                 <div className="mt-0.5 text-[#FFB500]">
                   {interventions.shiftCommercial ? (
@@ -816,11 +992,10 @@ export default function RouteSimulatorView({ onTriggerToast }) {
               {/* Row 3 */}
               <div
                 onClick={() => toggleIntervention('smartLink')}
-                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${
-                  interventions.smartLink
-                    ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
-                    : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
-                }`}
+                className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3.5 ${interventions.smartLink
+                  ? 'bg-[#2A1712] border-[#FFB500] shadow-sm'
+                  : 'bg-[#180A07] border-[#4A281E] hover:border-[#FFB500]/40'
+                  }`}
               >
                 <div className="mt-0.5 text-[#FFB500]">
                   {interventions.smartLink ? (
@@ -839,7 +1014,7 @@ export default function RouteSimulatorView({ onTriggerToast }) {
 
           {/* Bottom Card — Live Simulation Outcome */}
           <div className="rounded-2xl border border-[#4A281E] bg-[#23120E] p-6 shadow-2xl space-y-5">
-            
+
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-lg font-black text-white">

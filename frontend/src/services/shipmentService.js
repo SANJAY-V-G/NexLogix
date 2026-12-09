@@ -92,13 +92,32 @@ export async function resolveException(token, exceptionId, resolutionDetails = {
  * @param {number} exceptionId
  * @param {string} targetRoute
  */
-export async function reassignException(token, exceptionId, targetRoute = 'Terminal 4 · R-099 Standby') {
+export async function reassignException(token, exceptionId, targetRoute = 'Terminal 4 · R-099 Standby', routeId = null) {
   const response = await fetch(`${API_BASE}/api/exceptions/${exceptionId}/reassign`, {
     method: 'PATCH',
     headers: authHeaders(token),
-    body: JSON.stringify({ targetRoute }),
+    body: JSON.stringify({ targetRoute, routeId }),
   });
   if (!response.ok) throw new Error('Failed to reassign exception.');
+  return response.json();
+}
+
+/**
+ * Record Smart Link dispatch in backend and notify the assigned route driver.
+ * @param {string} token
+ * @param {number} exceptionId
+ * @param {string} channel
+ */
+export async function notifyExceptionSmartLink(token, exceptionId, channel = 'Smart Link SMS') {
+  const response = await fetch(`${API_BASE}/api/exceptions/${exceptionId}/notify-smart-link`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ channel }),
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody.message || 'Failed to notify driver of Smart Link.');
+  }
   return response.json();
 }
 
@@ -244,6 +263,30 @@ export async function reassignHubBay(token, hubId = null) {
     headers: authHeaders(token),
   });
   if (!response.ok) throw new Error('Failed to reassign loading bay.');
+  return response.json();
+}
+
+/**
+ * Fix stuck parcel(s) in the scoped hub (standby bay reroute +45m pre-alert + ML re-score).
+ * Pass shipmentId to resolve a single parcel, or omit it to fix all stuck parcels in the hub.
+ * @param {string} token
+ * @param {number|null} hubId
+ * @param {number|null} shipmentId
+ */
+export async function fixHubBottleneck(token, hubId = null, shipmentId = null) {
+  const params = new URLSearchParams();
+  if (hubId && hubId > 0) params.set('hubId', hubId);
+  if (shipmentId && shipmentId > 0) params.set('shipmentId', shipmentId);
+  const qs = params.toString();
+  const url = qs ? `${API_BASE}/api/hubs/fix-bottleneck?${qs}` : `${API_BASE}/api/hubs/fix-bottleneck`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.message || `Failed to fix hub bottleneck (HTTP ${response.status}).`);
+  }
   return response.json();
 }
 

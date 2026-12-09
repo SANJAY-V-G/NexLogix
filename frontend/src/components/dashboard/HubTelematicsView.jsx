@@ -13,8 +13,7 @@ import { useAuth } from '../../context/AuthContext';
 import {
   getHubs,
   getHubTelematics,
-  preAlertHubDrivers,
-  reassignHubBay
+  fixHubBottleneck
 } from '../../services/shipmentService';
 
 export default function HubTelematicsView({ onTriggerToast }) {
@@ -25,8 +24,7 @@ export default function HubTelematicsView({ onTriggerToast }) {
   const [isAutoSyncActive, setIsAutoSyncActive] = useState(true);
   const [telematics, setTelematics] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isPreAlerting, setIsPreAlerting] = useState(false);
-  const [isReassigning, setIsReassigning] = useState(false);
+  const [fixingTarget, setFixingTarget] = useState(null); // shipmentId or 'ALL'
   const [error, setError] = useState(null);
 
   // Load hubs list from MySQL on mount
@@ -70,39 +68,22 @@ export default function HubTelematicsView({ onTriggerToast }) {
     return () => clearInterval(interval);
   }, [isAutoSyncActive, token, fetchTelematics]);
 
-  const handlePreAlertDrivers = async () => {
+  const handleFixBottleneck = async (shipmentId = null) => {
     if (!token) return;
-    setIsPreAlerting(true);
+    const targetKey = shipmentId ?? 'ALL';
+    setFixingTarget(targetKey);
     try {
-      const res = await preAlertHubDrivers(token, selectedHubId);
+      const res = await fixHubBottleneck(token, selectedHubId, shipmentId);
       if (onTriggerToast) {
-        onTriggerToast(res.message || 'Pre-Alert dispatched to Drivers. Delivery windows shifted +45m.');
+        onTriggerToast(res.message || 'Stuck hub parcel(s) re-routed to Standby Bay (+45m).');
       }
       await fetchTelematics();
     } catch (err) {
       if (onTriggerToast) {
-        onTriggerToast(`Pre-Alert failed: ${err.message}`);
+        onTriggerToast(`Fix failed: ${err.message}`);
       }
     } finally {
-      setIsPreAlerting(false);
-    }
-  };
-
-  const handleReassignBay = async () => {
-    if (!token) return;
-    setIsReassigning(true);
-    try {
-      const res = await reassignHubBay(token, selectedHubId);
-      if (onTriggerToast) {
-        onTriggerToast(res.message || 'Bay traffic re-routed to Standby Bay.');
-      }
-      await fetchTelematics();
-    } catch (err) {
-      if (onTriggerToast) {
-        onTriggerToast(`Bay reassignment failed: ${err.message}`);
-      }
-    } finally {
-      setIsReassigning(false);
+      setFixingTarget(null);
     }
   };
 
@@ -619,7 +600,7 @@ export default function HubTelematicsView({ onTriggerToast }) {
             </div>
 
             <span className="px-3 py-1 rounded-full text-xs font-bold bg-[#351C15] border border-[#FFB500]/50 text-[#FFB500] shrink-0">
-              {telematics?.alerts?.length ?? 0} active
+              {telematics?.alerts?.length ?? 0} stuck
             </span>
           </div>
 
@@ -629,90 +610,122 @@ export default function HubTelematicsView({ onTriggerToast }) {
                 <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
                 <p className="text-sm font-bold text-white">All Sorting Lanes Nominal</p>
                 <p className="text-xs text-emerald-200/70">
-                  No active hub exceptions or downstream bottlenecks detected for {selectedHubLabel}.
+                  No stuck parcels or hub bottlenecks detected for {selectedHubLabel}.
                 </p>
               </div>
             ) : (
-              telematics.alerts.map((alert) => {
-                const isCritical = alert.severity === 'Critical';
+              (() => {
+                const stuckAlerts = telematics.alerts;
+                const hasCritical = stuckAlerts.some((a) => a.severity === 'Critical');
+
                 return (
                   <div
-                    key={alert.id}
-                    className={`rounded-2xl border p-5 shadow-xl space-y-3.5 relative overflow-hidden ${
-                      isCritical
+                    className={`rounded-2xl border p-5 shadow-xl space-y-4 ${
+                      hasCritical
                         ? 'border-rose-600/70 bg-[#2C100C]'
                         : 'border-amber-600/60 bg-[#28150C]'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span
                         className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-xs font-black ${
-                          isCritical
+                          hasCritical
                             ? 'bg-rose-950 border-rose-500 text-rose-300'
                             : 'bg-amber-950 border-amber-500 text-amber-300'
                         }`}
                       >
-                        {isCritical ? (
+                        {hasCritical ? (
                           <AlertCircle className="w-3.5 h-3.5" />
                         ) : (
                           <AlertTriangle className="w-3.5 h-3.5" />
                         )}
-                        {alert.severity}
+                        {stuckAlerts.length} Parcel{stuckAlerts.length === 1 ? '' : 's'} Stuck in Hub
                       </span>
-                      <span className="text-[11px] font-mono text-amber-200/40">
-                        {alert.raisedAgo}
+                      <span className="text-[11px] font-mono text-amber-200/50">
+                        {telematics?.hubCode || 'ALL-HUBS'}
                       </span>
                     </div>
 
-                    <div>
-                      <h3 className="text-sm font-black text-white">{alert.title}</h3>
-                      <p className="text-xs text-amber-200/70 mt-1 font-medium">
-                        {alert.impactedRoutes}
-                      </p>
-                      <p
-                        className={`text-xs font-bold mt-1 line-clamp-2 ${
-                          isCritical ? 'text-rose-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {alert.AffectedCountText || alert.affectedCountText}
-                      </p>
+                    {/* Combined List of All Stuck Parcels with Individual Fix Buttons */}
+                    <div className="divide-y divide-[#4A281E]/50 max-h-80 overflow-y-auto pr-1">
+                      {stuckAlerts.map((alert) => {
+                        const isCritical = alert.severity === 'Critical';
+                        const isThisParcelFixing = fixingTarget === alert.shipmentId;
+                        const isAnyFixing = fixingTarget !== null;
+                        return (
+                          <div key={`${alert.shipmentId}-${alert.title}`} className="py-3 first:pt-0 last:pb-0 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <h3 className="text-xs font-black text-white truncate">{alert.title}</h3>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded shrink-0 ${
+                                  isCritical
+                                    ? 'bg-rose-950/80 text-rose-300 border border-rose-500/40'
+                                    : 'bg-amber-950/80 text-amber-300 border border-amber-500/40'
+                                }`}
+                              >
+                                {alert.severity}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-amber-200/70 truncate">{alert.impactedRoutes}</span>
+                              <span className="text-amber-200/40 font-mono shrink-0">{alert.raisedAgo}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <p
+                                className={`text-[11px] font-semibold truncate ${
+                                  isCritical ? 'text-rose-300/90' : 'text-amber-300/90'
+                                }`}
+                              >
+                                {alert.AffectedCountText || alert.affectedCountText}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => handleFixBottleneck(alert.shipmentId)}
+                                disabled={isAnyFixing}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] font-black text-[11px] transition cursor-pointer shrink-0 shadow-sm shadow-[#FFB500]/20 active:scale-95 disabled:opacity-50"
+                              >
+                                {isThisParcelFixing ? (
+                                  <>
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                    <span>Fixing...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>Resolve</span>
+                                    <ArrowRight className="w-3 h-3" />
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
 
-                    {alert.actionType === 'pre-alert' ? (
+                    {/* Optional Fix All Button when multiple parcels are stuck */}
+                    {stuckAlerts.length > 1 && (
                       <button
                         type="button"
-                        onClick={handlePreAlertDrivers}
-                        disabled={isPreAlerting}
-                        className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] font-black text-xs md:text-sm transition cursor-pointer shadow-lg shadow-[#FFB500]/20 active:scale-95 disabled:opacity-50"
+                        onClick={() => handleFixBottleneck(null)}
+                        disabled={fixingTarget !== null}
+                        className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#351C15] hover:bg-[#44231A] border border-[#FFB500]/40 text-[#FFB500] font-black text-xs transition cursor-pointer active:scale-95 disabled:opacity-50"
                       >
-                        {isPreAlerting ? (
+                        {fixingTarget === 'ALL' ? (
                           <>
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                            <span>Dispatching Alert...</span>
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            <span>Fixing All Parcels...</span>
                           </>
                         ) : (
                           <>
-                            <span>Pre-Alert Drivers & Shift Windows</span>
-                            <ArrowRight className="w-4 h-4" />
+                            <span>Fix All Stuck Parcels ({stuckAlerts.length})</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
                           </>
                         )}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleReassignBay}
-                        disabled={isReassigning}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#351C15] hover:bg-[#44231A] border border-[#4A281E] text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
-                      >
-                        <span>
-                          {isReassigning ? 'Reassigning Bay...' : 'Reassign Loading Bay'}
-                        </span>
-                        <ArrowRight className="w-4 h-4 text-[#FFB500]" />
                       </button>
                     )}
                   </div>
                 );
-              })
+              })()
             )}
           </div>
 

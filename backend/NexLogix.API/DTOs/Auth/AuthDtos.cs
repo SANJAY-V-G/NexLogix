@@ -6,7 +6,8 @@ public record RegisterRequestDto(
     string FullName,
     string Email,
     string Phone,
-    string Password
+    string Password,
+    string? Role = "Operator"
 );
 
 public record AuthResponseDto(

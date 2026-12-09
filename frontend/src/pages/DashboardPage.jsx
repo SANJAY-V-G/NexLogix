@@ -1,12 +1,10 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   LayoutGrid,
   AlertTriangle,
   GitBranch,
   BarChart3,
   Radio,
-  Settings,
-  HelpCircle,
   Search,
   Warehouse,
   ChevronDown,
@@ -18,16 +16,19 @@ import {
   Activity,
   LogOut,
   RefreshCw,
-  ArrowUpRight
+  ArrowUpRight,
+  Truck,
+  Package,
+  X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getShipments } from '../services/shipmentService';
+import { getAdminDrivers } from '../services/adminDriverService';
 import ExceptionQueueView from '../components/dashboard/ExceptionQueueView';
 import RouteSimulatorView from '../components/dashboard/RouteSimulatorView';
 import AnalyticsROIView from '../components/dashboard/AnalyticsROIView';
 import HubTelematicsView from '../components/dashboard/HubTelematicsView';
-import SettingsView from '../components/dashboard/SettingsView';
-import HelpSupportView from '../components/dashboard/HelpSupportView';
+import DriverManagementView from '../components/dashboard/DriverManagementView';
 
 // Multi-Hub dataset with dedicated parcels per hub (used as initial state and offline fallback)
 const INITIAL_SHIPMENTS = [
@@ -88,6 +89,17 @@ const INITIAL_SHIPMENTS = [
     tags: ['Gated Access', 'Address Ambiguity'],
   },
 
+  {
+    id: 'NLX-084510',
+    address: '740 NW Flanders St',
+    cityZip: 'Portland, OR 97209',
+    hub: 'North Regional Hub - Terminal 4 · R-009',
+    originAddress: 'North Regional Hub - Terminal 4 · R-009',
+    status: 'Delivered',
+    riskScore: 18,
+    riskLevel: 'Stable',
+    tags: ['Delivered On Time', 'Smart Link Verified'],
+  },
   // ── 2. South Gateway Terminal 2 ────────────────────────────────────
   {
     id: 'NLX-091402',
@@ -192,6 +204,17 @@ const INITIAL_SHIPMENTS = [
     riskLevel: 'Stable',
     tags: ['On Schedule', 'Locker Pre-Authorized'],
   },
+  {
+    id: 'NLX-063195',
+    address: '500 Pike St',
+    cityZip: 'Seattle, WA 98101',
+    hub: 'West Pacific Automated Logistics Depot · R-718',
+    originAddress: 'West Pacific Automated Logistics Depot · R-718',
+    status: 'Delivered',
+    riskScore: 18,
+    riskLevel: 'Stable',
+    tags: ['Delivered On Time', 'Locker Pickup Completed'],
+  },
 ];
 
 export default function DashboardPage() {
@@ -204,7 +227,7 @@ export default function DashboardPage() {
   const [filterQuery, setFilterQuery] = useState('');
   const [selectedFilter, setSelectedFilter] = useState('All');
   const [selectedRows, setSelectedRows] = useState(new Set());
-  const [simulatingFixId, setSimulatingFixId] = useState(null);
+  const [simulatorRouteCode, setSimulatorRouteCode] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
 
   // Auto-dismiss toast notifications after 5 seconds
@@ -216,6 +239,12 @@ export default function DashboardPage() {
   const [shipmentsData, setShipmentsData] = useState(INITIAL_SHIPMENTS);
   const [isLoadingShipments, setIsLoadingShipments] = useState(false);
   const [isLiveApi, setIsLiveApi] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [driversData, setDriversData] = useState([]);
+  const [routesData, setRoutesData] = useState([]);
+  const [driverSearchQuery, setDriverSearchQuery] = useState('');
+  const globalSearchRef = useRef(null);
 
   // Fetch live shipments from database via C# backend API
   const fetchLiveShipments = async () => {
@@ -231,11 +260,16 @@ export default function DashboardPage() {
           const cityStateZip = parts.slice(1).join(',').trim() || 'Portland, OR 97205';
 
           // Assign realistic root cause tags based on status or risk
+          const isDelivered = s.status?.toLowerCase() === 'delivered';
           const derivedTags = [];
-          if (s.riskScore >= 90) derivedTags.push('Hub Delay: +45m');
-          if (idx % 2 === 0) derivedTags.push('Customer Away History');
-          if (idx % 3 === 0) derivedTags.push('Gated Access');
-          if (derivedTags.length === 0) derivedTags.push('Route Optimization');
+          if (isDelivered) {
+            derivedTags.push('Delivered On Time');
+          } else {
+            if (s.riskScore >= 90) derivedTags.push('Hub Delay: +45m');
+            if (idx % 2 === 0) derivedTags.push('Customer Away History');
+            if (idx % 3 === 0) derivedTags.push('Gated Access');
+            if (derivedTags.length === 0) derivedTags.push('Route Optimization');
+          }
 
           return {
             id: s.trackingNumber || `NLX-${s.id}`,
@@ -247,7 +281,8 @@ export default function DashboardPage() {
             riskScore: Math.round(s.riskScore ?? 85),
             riskLevel: s.riskLevel || (s.riskScore >= 75 ? 'Critical' : s.riskScore >= 40 ? 'Moderate' : 'Stable'),
             tags: derivedTags,
-            customerName: s.customerName
+            customerName: s.customerName,
+            routeCode: s.routeCode || null
           };
         });
         setShipmentsData(formatted);
@@ -263,6 +298,58 @@ export default function DashboardPage() {
 
   useEffect(() => {
     fetchLiveShipments();
+    if (token) {
+      getAdminDrivers(token)
+        .then((res) => {
+          setDriversData(res?.drivers || []);
+          setRoutesData(res?.routes || []);
+        })
+        .catch(() => {});
+    }
+  }, [token]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (globalSearchRef.current && !globalSearchRef.current.contains(e.target)) {
+        setIsGlobalSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Listen for cross-tab Smart Link & Driver updates so Admin stays synced in real time
+  useEffect(() => {
+    if (!token) return;
+    let channel = null;
+    try {
+      channel = new BroadcastChannel('nexlogix-sync');
+      channel.onmessage = (event) => {
+        const data = event?.data;
+        if (!data?.type) return;
+        if (data.type === 'EXCEPTION_RESOLVED') {
+          fetchLiveShipments();
+          const driverSuffix = data.driverName
+            ? ` · Driver ${data.driverName}${data.routeCode ? ` (${data.routeCode})` : ''} informed.`
+            : '';
+          setToastMessage(`Smart Link update received for ${data.trackingNumber} (${data.resolutionMethod})${driverSuffix}`);
+        } else if (data.type === 'EXCEPTION_REASSIGNED') {
+          fetchLiveShipments();
+        } else if (data.type === 'DRIVER_DELIVERED') {
+          fetchLiveShipments();
+          setToastMessage(`Driver marked ${data.trackingNumber || 'stop'} as Delivered.`);
+        } else if (data.type === 'DRIVER_EXCEPTION') {
+          fetchLiveShipments();
+          setToastMessage('Driver reported a new field exception. Check Exception Queue.');
+        }
+      };
+    } catch {
+      // Ignore if unsupported
+    }
+
+    return () => {
+      if (channel) channel.close();
+    };
   }, [token]);
 
   const hubs = [
@@ -274,11 +361,116 @@ export default function DashboardPage() {
 
   const navItems = [
     { name: 'Risk Overview', icon: LayoutGrid },
-    { name: 'Exception Queue', icon: AlertTriangle, badge: '12' },
+    { name: 'Exception Queue', icon: AlertTriangle },
     { name: 'Route Simulator', icon: GitBranch },
     { name: 'Analytics & ROI', icon: BarChart3 },
     { name: 'Hub Telematics', icon: Radio },
+    { name: 'Driver Management', icon: Truck },
   ];
+
+  // Global title-bar search across Shipments, Hubs, Drivers, and Routes
+  const globalSearchResults = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return { shipments: [], hubs: [], drivers: [], routes: [], total: 0 };
+
+    const matchedShipments = shipmentsData
+      .filter(
+        (s) =>
+          s.id.toLowerCase().includes(q) ||
+          s.address.toLowerCase().includes(q) ||
+          s.cityZip.toLowerCase().includes(q) ||
+          (s.hub || '').toLowerCase().includes(q) ||
+          (s.routeCode || '').toLowerCase().includes(q)
+      )
+      .slice(0, 5);
+
+    const matchedHubs = hubs.filter((h) => h.toLowerCase().includes(q));
+
+    const matchedDrivers = driversData
+      .filter(
+        (d) =>
+          d.fullName.toLowerCase().includes(q) ||
+          d.email.toLowerCase().includes(q) ||
+          (d.routes || []).some((r) => r.routeCode.toLowerCase().includes(q))
+      )
+      .slice(0, 5);
+
+    const matchedRoutes = routesData
+      .filter(
+        (r) =>
+          r.routeCode.toLowerCase().includes(q) ||
+          (r.driverName || '').toLowerCase().includes(q) ||
+          (r.hubName || '').toLowerCase().includes(q)
+      )
+      .slice(0, 4);
+
+    return {
+      shipments: matchedShipments,
+      hubs: matchedHubs,
+      drivers: matchedDrivers,
+      routes: matchedRoutes,
+      total: matchedShipments.length + matchedHubs.length + matchedDrivers.length + matchedRoutes.length
+    };
+  }, [globalSearch, shipmentsData, driversData, routesData]);
+
+  const handleSelectGlobalShipment = (shipment) => {
+    const haystack = `${shipment.originAddress || ''} ${shipment.hub || ''}`.toLowerCase();
+    const matchedHub = hubs.find((h) => {
+      const short = h.toLowerCase();
+      return (
+        haystack.includes(short) ||
+        (short.includes('terminal 4') && haystack.includes('terminal 4')) ||
+        (short.includes('terminal 2') && haystack.includes('terminal 2')) ||
+        (short.includes('hub a') && haystack.includes('hub a')) ||
+        (short.includes('west pacific') && haystack.includes('west pacific'))
+      );
+    });
+    if (matchedHub) setSelectedHub(matchedHub);
+    setActiveNav('Risk Overview');
+    setFilterQuery(shipment.id);
+    setGlobalSearch(shipment.id);
+    setIsGlobalSearchOpen(false);
+  };
+
+  const handleSelectGlobalHub = (hubName) => {
+    setSelectedHub(hubName);
+    setFilterQuery('');
+    setGlobalSearch(hubName);
+    setIsGlobalSearchOpen(false);
+  };
+
+  const handleSelectGlobalDriver = (driver) => {
+    setDriverSearchQuery(driver.fullName);
+    setActiveNav('Driver Management');
+    setGlobalSearch(driver.fullName);
+    setIsGlobalSearchOpen(false);
+  };
+
+  const handleSelectGlobalRoute = (route) => {
+    setSimulatorRouteCode(route.routeCode);
+    setActiveNav('Route Simulator');
+    setGlobalSearch(route.routeCode);
+    setIsGlobalSearchOpen(false);
+  };
+
+  const handleGlobalSearchKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      setIsGlobalSearchOpen(false);
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (globalSearchResults.shipments.length > 0) {
+        handleSelectGlobalShipment(globalSearchResults.shipments[0]);
+      } else if (globalSearchResults.hubs.length > 0) {
+        handleSelectGlobalHub(globalSearchResults.hubs[0]);
+      } else if (globalSearchResults.drivers.length > 0) {
+        handleSelectGlobalDriver(globalSearchResults.drivers[0]);
+      } else if (globalSearchResults.routes.length > 0) {
+        handleSelectGlobalRoute(globalSearchResults.routes[0]);
+      }
+    }
+  };
 
   // Filtered rows dynamically filtered by selectedHub + user search/risk filter
   const filteredShipments = useMemo(() => {
@@ -357,13 +549,14 @@ export default function DashboardPage() {
     setSelectedRows(next);
   };
 
-  const handleSimulateFix = (id) => {
-    setSimulatingFixId(id);
-    setTimeout(() => {
-      setSimulatingFixId(null);
-      setToastMessage(`Intervention simulated for ${id}: Route re-sequenced, ETA improved by +32 min.`);
-      setTimeout(() => setToastMessage(null), 4500);
-    }, 900);
+  const handleSimulateFix = (shipment) => {
+    const matchedRoute =
+      shipment.routeCode ||
+      shipment.hub?.match(/R-\d+/)?.[0] ||
+      shipment.originAddress?.match(/R-\d+/)?.[0] ||
+      null;
+    setSimulatorRouteCode(matchedRoute);
+    setActiveNav('Route Simulator');
   };
 
   return (
@@ -422,7 +615,7 @@ export default function DashboardPage() {
                       <span className="text-sm font-medium">{item.name}</span>
                     </div>
 
-                    {item.badge && (
+                    {item.badge && Number(item.badge) > 0 && (
                       <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-[#4A281E] text-amber-200">
                         {item.badge}
                       </span>
@@ -434,45 +627,9 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Bottom Utility Links */}
-        <div className="p-4 border-t border-[#4A281E]/50 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveNav('Settings')}
-            className={`relative w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-150 cursor-pointer ${activeNav === 'Settings'
-              ? 'bg-[#351C15] text-[#FFB500] shadow-sm shadow-[#FFB500]/15'
-              : 'text-amber-100/70 hover:text-white hover:bg-[#23120E]'
-              }`}
-          >
-            {activeNav === 'Settings' && (
-              <span className="absolute -left-4 inset-y-1.5 w-1.5 rounded-r-full bg-[#FFB500] shadow-[0_0_10px_#FFB500]" />
-            )}
-
-            <div className="flex items-center gap-3.5">
-              <Settings className={`w-5 h-5 ${activeNav === 'Settings' ? 'text-[#FFB500]' : 'text-amber-200/60'}`} />
-              <span className="text-sm font-medium">Settings</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveNav('Help & Support')}
-            className={`relative w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-150 cursor-pointer ${activeNav === 'Help & Support'
-              ? 'bg-[#351C15] text-[#FFB500] shadow-sm shadow-[#FFB500]/15'
-              : 'text-amber-100/70 hover:text-white hover:bg-[#23120E]'
-              }`}
-          >
-            {activeNav === 'Help & Support' && (
-              <span className="absolute -left-4 inset-y-1.5 w-1.5 rounded-r-full bg-[#FFB500] shadow-[0_0_10px_#FFB500]" />
-            )}
-
-            <div className="flex items-center gap-3.5">
-              <HelpCircle className={`w-5 h-5 ${activeNav === 'Help & Support' ? 'text-[#FFB500]' : 'text-amber-200/60'}`} />
-              <span className="text-sm font-medium">Help & support</span>
-            </div>
-          </button>
-
-          <div className="pt-3 mt-2 border-t border-[#4A281E]/40 flex items-center justify-between px-2">
+        {/* Bottom User Profile & Sign Out */}
+        <div className="p-4 border-t border-[#4A281E]/50">
+          <div className="flex items-center justify-between px-2">
             <div className="flex items-center gap-3 overflow-hidden">
               <div className="w-9 h-9 rounded-full bg-[#351C15] border border-[#FFB500]/40 flex items-center justify-center text-sm font-bold text-[#FFB500] shrink-0">
                 {user?.fullName ? user.fullName.charAt(0).toUpperCase() : 'OP'}
@@ -518,13 +675,151 @@ export default function DashboardPage() {
           </div>
 
           {/* Center-Left Global Search Input */}
-          <div className="flex-1 max-w-lg relative">
+          <div ref={globalSearchRef} className="flex-1 max-w-lg relative">
             <Search className="w-4 h-4 text-amber-200/40 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              value={globalSearch}
+              onFocus={() => setIsGlobalSearchOpen(true)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setGlobalSearch(next);
+                setIsGlobalSearchOpen(true);
+                if (!next) {
+                  setFilterQuery('');
+                  setDriverSearchQuery('');
+                }
+              }}
+              onKeyDown={handleGlobalSearchKeyDown}
               placeholder="Search Tracking ID, Hub, or Driver..."
-              className="w-full bg-[#120907] border border-[#4A281E] rounded-xl pl-11 pr-4 py-2.5 text-sm text-white placeholder-amber-200/40 focus:outline-none focus:border-[#FFB500] focus:ring-1 focus:ring-[#FFB500]/50 transition"
+              className="w-full bg-[#120907] border border-[#4A281E] rounded-xl pl-11 pr-9 py-2.5 text-sm text-white placeholder-amber-200/40 focus:outline-none focus:border-[#FFB500] focus:ring-1 focus:ring-[#FFB500]/50 transition"
             />
+            {globalSearch && (
+              <button
+                type="button"
+                aria-label="Clear global search"
+                onClick={() => {
+                  setGlobalSearch('');
+                  setFilterQuery('');
+                  setDriverSearchQuery('');
+                  setIsGlobalSearchOpen(false);
+                }}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-amber-200/50 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+
+            {isGlobalSearchOpen && globalSearch.trim().length > 0 && (
+              <div className="absolute left-0 right-0 mt-2 rounded-2xl bg-[#1E0E0A] border border-[#4A281E] shadow-2xl overflow-hidden z-50 max-h-96 overflow-y-auto">
+                {globalSearchResults.total === 0 ? (
+                  <div className="px-4 py-6 text-center text-xs text-amber-200/60">
+                    No tracking IDs, hubs, routes, or drivers match &ldquo;{globalSearch}&rdquo;.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#4A281E]/60">
+                    {globalSearchResults.shipments.length > 0 && (
+                      <div className="p-2">
+                        <p className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200/50">
+                          Shipments
+                        </p>
+                        {globalSearchResults.shipments.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleSelectGlobalShipment(s)}
+                            className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#351C15] flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Package className="w-4 h-4 text-[#FFB500] shrink-0" />
+                              <div className="truncate">
+                                <p className="text-xs font-mono font-bold text-white">{s.id}</p>
+                                <p className="text-[11px] text-amber-200/60 truncate">
+                                  {s.address} · {s.hub}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#120907] text-amber-200 border border-[#4A281E] shrink-0">
+                              {s.riskScore}% Risk
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {globalSearchResults.hubs.length > 0 && (
+                      <div className="p-2">
+                        <p className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200/50">
+                          Hubs
+                        </p>
+                        {globalSearchResults.hubs.map((h) => (
+                          <button
+                            key={h}
+                            type="button"
+                            onClick={() => handleSelectGlobalHub(h)}
+                            className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#351C15] flex items-center gap-2.5 transition cursor-pointer"
+                          >
+                            <Warehouse className="w-4 h-4 text-[#FFB500] shrink-0" />
+                            <span className="text-xs font-bold text-white">{h}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {globalSearchResults.drivers.length > 0 && (
+                      <div className="p-2">
+                        <p className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200/50">
+                          Drivers
+                        </p>
+                        {globalSearchResults.drivers.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => handleSelectGlobalDriver(d)}
+                            className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#351C15] flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Truck className="w-4 h-4 text-[#FFB500] shrink-0" />
+                              <div className="truncate">
+                                <p className="text-xs font-bold text-white">{d.fullName}</p>
+                                <p className="text-[11px] text-amber-200/60 truncate">{d.email}</p>
+                              </div>
+                            </div>
+                            <span className="text-[10px] font-bold text-[#FFB500] shrink-0">
+                              {(d.routes || []).map((r) => r.routeCode).join(', ') || 'No route'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {globalSearchResults.routes.length > 0 && (
+                      <div className="p-2">
+                        <p className="px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-200/50">
+                          Routes
+                        </p>
+                        {globalSearchResults.routes.map((r) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => handleSelectGlobalRoute(r)}
+                            className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#351C15] flex items-center justify-between gap-2 transition cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <GitBranch className="w-4 h-4 text-[#FFB500] shrink-0" />
+                              <span className="text-xs font-bold text-white">
+                                {r.routeCode} · {r.driverName}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-amber-200/60">{r.hubCode}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Center-Right Hub Selector Dropdown */}
@@ -606,15 +901,19 @@ export default function DashboardPage() {
           {activeNav === 'Exception Queue' ? (
             <ExceptionQueueView onTriggerToast={setToastMessage} />
           ) : activeNav === 'Route Simulator' ? (
-            <RouteSimulatorView onTriggerToast={setToastMessage} />
+            <RouteSimulatorView
+              onTriggerToast={setToastMessage}
+              initialRouteCode={simulatorRouteCode}
+            />
           ) : activeNav === 'Analytics & ROI' ? (
             <AnalyticsROIView onTriggerToast={setToastMessage} />
           ) : activeNav === 'Hub Telematics' ? (
             <HubTelematicsView onTriggerToast={setToastMessage} />
-          ) : activeNav === 'Settings' ? (
-            <SettingsView onTriggerToast={setToastMessage} />
-          ) : activeNav === 'Help & Support' ? (
-            <HelpSupportView onTriggerToast={setToastMessage} />
+          ) : activeNav === 'Driver Management' ? (
+            <DriverManagementView
+              onTriggerToast={setToastMessage}
+              initialSearchQuery={driverSearchQuery}
+            />
           ) : (
             <>
               {/* Page Header Row */}
@@ -814,7 +1113,6 @@ export default function DashboardPage() {
                       ) : (
                         filteredShipments.map((shipment) => {
                           const isSelected = selectedRows.has(shipment.id);
-                          const isSimulating = simulatingFixId === shipment.id;
 
                           return (
                             <tr
@@ -911,39 +1209,24 @@ export default function DashboardPage() {
 
                               {/* Action Menu */}
                               <td className="py-4 px-5 text-right">
-                                <div className="flex items-center justify-end gap-3">
-                                  {/* Primary Action: Simulate Fix */}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSimulateFix(shipment.id)}
-                                    disabled={isSimulating}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] font-extrabold text-xs transition cursor-pointer active:scale-95 disabled:opacity-50 shadow-md shadow-[#FFB500]/20"
-                                  >
-                                    {isSimulating ? (
-                                      <>
-                                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                        <span>Simulating...</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <span>Simulate Fix</span>
-                                        <ArrowUpRight className="w-4 h-4 font-bold" />
-                                      </>
-                                    )}
-                                  </button>
-
-                                  {/* Secondary Action: Send Smart Link / Reassign */}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setToastMessage(`Smart link sent to customer for ${shipment.id}`);
-                                      setTimeout(() => setToastMessage(null), 3000);
-                                    }}
-                                    className="text-amber-200/60 hover:text-white text-xs font-semibold transition cursor-pointer px-1 py-1"
-                                  >
-                                    Send Smart Link · Reassign
-                                  </button>
-                                </div>
+                                {shipment.status?.toLowerCase() === 'delivered' ? (
+                                  <div className="inline-flex items-center justify-end gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-700/50 text-emerald-300 text-xs font-extrabold">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>Delivered</span>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-end">
+                                    {/* Primary Action: Open Route Simulator */}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSimulateFix(shipment)}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] font-extrabold text-xs transition cursor-pointer active:scale-95 shadow-md shadow-[#FFB500]/20"
+                                    >
+                                      <span>Simulate Fix</span>
+                                      <ArrowUpRight className="w-4 h-4 font-bold" />
+                                    </button>
+                                  </div>
+                                )}
                               </td>
 
                             </tr>
@@ -982,11 +1265,9 @@ export default function DashboardPage() {
                     ? 'Financial outcomes · last 30 days'
                     : activeNav === 'Hub Telematics'
                       ? 'Terminal telematics · streaming live from sensors'
-                      : activeNav === 'Settings'
-                        ? 'Configuration mode · Terminal 4 rules'
-                        : activeNav === 'Help & Support'
-                          ? 'Knowledge base & engineering support · 24/7'
-                          : 'Live predictions · refreshed every 30 sec'}
+                      : activeNav === 'Driver Management'
+                        ? 'Fleet roster · live driver & route assignments'
+                        : 'Live predictions · refreshed every 30 sec'}
               </span>
             </div>
 

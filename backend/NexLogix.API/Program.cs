@@ -12,16 +12,31 @@ AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
 var builder = WebApplication.CreateBuilder(args);
 
 // ─────────────────────────────────────────────
-// 1. Database — PostgreSQL via EF Core (Npgsql)
+// 1. Database — MySQL (local Dev) or PostgreSQL (Production)
 // ─────────────────────────────────────────────
-var connectionString = NormalizePostgresConnectionString(
-    Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")
+var rawConnection = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")
     ?? Environment.GetEnvironmentVariable("DATABASE_URL")
     ?? builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("PostgreSQL connection string is not configured."));
+    ?? throw new InvalidOperationException("Database connection string is not configured.");
+
+var configuredProvider = builder.Configuration["Database:Provider"];
+var useMySql = string.Equals(configuredProvider, "MySql", StringComparison.OrdinalIgnoreCase)
+    || (!string.Equals(configuredProvider, "Postgres", StringComparison.OrdinalIgnoreCase)
+        && !rawConnection.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase)
+        && !rawConnection.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase)
+        && rawConnection.Contains("Server=", StringComparison.OrdinalIgnoreCase));
 
 builder.Services.AddDbContext<NexLogixDbContext>(options =>
-    options.UseNpgsql(connectionString));
+{
+    if (useMySql)
+    {
+        options.UseMySql(rawConnection, ServerVersion.AutoDetect(rawConnection));
+    }
+    else
+    {
+        options.UseNpgsql(NormalizePostgresConnectionString(rawConnection));
+    }
+});
 
 // ─────────────────────────────────────────────
 // 2. Authentication — JWT Bearer
@@ -82,6 +97,7 @@ builder.Services.AddCors(options =>
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IShipmentService, ShipmentService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddScoped<IDriverChangeService, DriverChangeService>();
 
 // HttpClient for calling the Python ML (FastAPI) service
 builder.Services.AddHttpClient("MLService", client =>

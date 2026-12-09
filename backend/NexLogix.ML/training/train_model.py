@@ -39,49 +39,87 @@ MODEL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
 
 
 def fetch_training_data():
-    """Fetch real shipments, routes, and exceptions from PostgreSQL via SQLAlchemy."""
+    """Fetch real shipments, routes, and exceptions from MySQL or PostgreSQL via SQLAlchemy."""
     db_url = normalize_database_url(os.getenv("DATABASE_URL", DEFAULT_DB_URL))
     engine = create_engine(db_url, pool_pre_ping=True)
 
-    query = text("""
-        SELECT
-            s."Id",
-            COALESCE(s."WeightKg", 3.5) AS weight_kg,
-            COALESCE(r."TotalStops" * 12.0, 250.0) AS distance_km,
-            GREATEST(
-                1,
-                COALESCE(FLOOR(EXTRACT(EPOCH FROM (s."ScheduledDelivery" - s."CreatedAt")) / 86400.0)::int, 1)
-            ) AS scheduled_days,
-            CASE
-                WHEN s."Status" ILIKE '%delay%' OR s."Status" ILIKE '%backlog%' THEN 0.72
-                WHEN s."Status" ILIKE '%hold%' THEN 0.65
-                ELSE 0.91
-            END AS carrier_on_time_rate,
-            CASE
-                WHEN EXTRACT(MONTH FROM s."ScheduledDelivery") IN (11, 12) THEN 1
-                ELSE 0
-            END AS is_peak_season,
-            CASE
-                WHEN s."Status" ILIKE '%weather%' OR EXISTS (
-                    SELECT 1 FROM "DeliveryExceptions" de
-                    WHERE de."ShipmentId" = s."Id"
-                      AND (de."ExceptionType" ILIKE '%Weather%' OR de."Description" ILIKE '%snow%')
-                ) THEN 0.85
-                ELSE 0.15
-            END AS weather_risk_score,
-            CASE
-                WHEN (s."ActualDelivery" IS NOT NULL AND s."ActualDelivery" > s."ScheduledDelivery")
-                     OR s."Status" ILIKE '%delay%'
-                     OR s."Status" ILIKE '%hold%'
-                     OR s."Status" ILIKE '%backlog%'
-                     OR COALESCE(s."PredictedRiskScore", s."RiskScore", 0) >= 70
-                     OR EXISTS (SELECT 1 FROM "DeliveryExceptions" de WHERE de."ShipmentId" = s."Id")
-                THEN 1
-                ELSE 0
-            END AS is_late_or_failed
-        FROM "Shipments" s
-        LEFT JOIN "DeliveryRoutes" r ON s."RouteId" = r."Id"
-    """)
+    if engine.dialect.name == "mysql":
+        query = text("""
+            SELECT
+                s.Id,
+                COALESCE(s.WeightKg, 3.5) AS weight_kg,
+                COALESCE(r.TotalStops * 12.0, 250.0) AS distance_km,
+                GREATEST(1, COALESCE(TIMESTAMPDIFF(DAY, s.CreatedAt, s.ScheduledDelivery), 1)) AS scheduled_days,
+                CASE
+                    WHEN s.Status LIKE '%delay%' OR s.Status LIKE '%backlog%' THEN 0.72
+                    WHEN s.Status LIKE '%hold%' THEN 0.65
+                    ELSE 0.91
+                END AS carrier_on_time_rate,
+                CASE
+                    WHEN MONTH(s.ScheduledDelivery) IN (11, 12) THEN 1
+                    ELSE 0
+                END AS is_peak_season,
+                CASE
+                    WHEN s.Status LIKE '%weather%' OR EXISTS (
+                        SELECT 1 FROM DeliveryExceptions de
+                        WHERE de.ShipmentId = s.Id
+                          AND (de.ExceptionType LIKE '%Weather%' OR de.Description LIKE '%snow%')
+                    ) THEN 0.85
+                    ELSE 0.15
+                END AS weather_risk_score,
+                CASE
+                    WHEN (s.ActualDelivery IS NOT NULL AND s.ActualDelivery > s.ScheduledDelivery)
+                         OR s.Status LIKE '%delay%'
+                         OR s.Status LIKE '%hold%'
+                         OR s.Status LIKE '%backlog%'
+                         OR COALESCE(s.PredictedRiskScore, s.RiskScore, 0) >= 70
+                         OR EXISTS (SELECT 1 FROM DeliveryExceptions de WHERE de.ShipmentId = s.Id)
+                    THEN 1
+                    ELSE 0
+                END AS is_late_or_failed
+            FROM Shipments s
+            LEFT JOIN DeliveryRoutes r ON s.RouteId = r.Id
+        """)
+    else:
+        query = text("""
+            SELECT
+                s."Id",
+                COALESCE(s."WeightKg", 3.5) AS weight_kg,
+                COALESCE(r."TotalStops" * 12.0, 250.0) AS distance_km,
+                GREATEST(
+                    1,
+                    COALESCE(FLOOR(EXTRACT(EPOCH FROM (s."ScheduledDelivery" - s."CreatedAt")) / 86400.0)::int, 1)
+                ) AS scheduled_days,
+                CASE
+                    WHEN s."Status" ILIKE '%delay%' OR s."Status" ILIKE '%backlog%' THEN 0.72
+                    WHEN s."Status" ILIKE '%hold%' THEN 0.65
+                    ELSE 0.91
+                END AS carrier_on_time_rate,
+                CASE
+                    WHEN EXTRACT(MONTH FROM s."ScheduledDelivery") IN (11, 12) THEN 1
+                    ELSE 0
+                END AS is_peak_season,
+                CASE
+                    WHEN s."Status" ILIKE '%weather%' OR EXISTS (
+                        SELECT 1 FROM "DeliveryExceptions" de
+                        WHERE de."ShipmentId" = s."Id"
+                          AND (de."ExceptionType" ILIKE '%Weather%' OR de."Description" ILIKE '%snow%')
+                    ) THEN 0.85
+                    ELSE 0.15
+                END AS weather_risk_score,
+                CASE
+                    WHEN (s."ActualDelivery" IS NOT NULL AND s."ActualDelivery" > s."ScheduledDelivery")
+                         OR s."Status" ILIKE '%delay%'
+                         OR s."Status" ILIKE '%hold%'
+                         OR s."Status" ILIKE '%backlog%'
+                         OR COALESCE(s."PredictedRiskScore", s."RiskScore", 0) >= 70
+                         OR EXISTS (SELECT 1 FROM "DeliveryExceptions" de WHERE de."ShipmentId" = s."Id")
+                    THEN 1
+                    ELSE 0
+                END AS is_late_or_failed
+            FROM "Shipments" s
+            LEFT JOIN "DeliveryRoutes" r ON s."RouteId" = r."Id"
+        """)
 
     with engine.connect() as conn:
         df = pd.read_sql(query, conn)

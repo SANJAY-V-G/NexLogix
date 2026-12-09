@@ -91,10 +91,16 @@ export default function SmartLinkPortalPage() {
       });
       setSubmittedResult(res);
 
-      // Notify any open Operator Dashboard tabs immediately
+      // Notify any open Operator Dashboard & Driver Portal tabs immediately
       try {
         const channel = new BroadcastChannel('nexlogix-sync');
-        channel.postMessage({ type: 'EXCEPTION_RESOLVED', trackingNumber, resolutionMethod });
+        channel.postMessage({
+          type: 'EXCEPTION_RESOLVED',
+          trackingNumber,
+          resolutionMethod,
+          routeCode: res.routeCode,
+          driverName: res.driverName
+        });
         channel.close();
         localStorage.setItem('nexlogix_last_resolved', `${trackingNumber}:${Date.now()}`);
       } catch {

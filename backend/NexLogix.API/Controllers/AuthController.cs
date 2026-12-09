@@ -42,7 +42,7 @@ public class AuthController : ControllerBase
         try
         {
             var result = await _authService.RegisterAsync(
-                dto.FullName, dto.Email, dto.Phone, dto.Password);
+                dto.FullName, dto.Email, dto.Phone, dto.Password, dto.Role);
             return CreatedAtAction(nameof(Login), result);
         }
         catch (ArgumentException ex)

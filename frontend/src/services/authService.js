@@ -33,13 +33,14 @@ export async function login(email, password) {
  * @param {string} email
  * @param {string} phone
  * @param {string} password
+ * @param {'Operator'|'Driver'} [role]
  * @returns {Promise<{ token: string, user: object }>}
  */
-export async function register(fullName, email, phone, password) {
+export async function register(fullName, email, phone, password, role = 'Operator') {
   const response = await fetch(`${API_BASE}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fullName, email, phone, password }),
+    body: JSON.stringify({ fullName, email, phone, password, role }),
   });
 
   if (!response.ok) {

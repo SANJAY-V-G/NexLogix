@@ -1,21 +1,24 @@
 import React, { useState } from 'react';
-import { 
-  Shield, 
-  User, 
-  Phone, 
-  Mail, 
-  Lock, 
-  Eye, 
-  EyeOff, 
-  ArrowRight, 
-  CheckCircle2, 
-  AlertCircle, 
+import {
+  Shield,
+  User,
+  Phone,
+  Mail,
+  Lock,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  CheckCircle2,
+  AlertCircle,
   Loader2,
-  Package
+  Package,
+  Truck
 } from 'lucide-react';
 
 export default function NexLogixAuth({ onAuthSuccess }) {
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [portalMode, setPortalMode] = useState('operator'); // 'operator' | 'driver'
+  const [operatorSignUp, setOperatorSignUp] = useState(false);
+  const [driverSignUp, setDriverSignUp] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -26,8 +29,21 @@ export default function NexLogixAuth({ onAuthSuccess }) {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const isDriverPortal = portalMode === 'driver';
+  const isSignUp = isDriverPortal ? driverSignUp : operatorSignUp;
+
+  const handlePortalSwitch = (nextPortal) => {
+    setPortalMode(nextPortal);
+    setErrorMsg('');
+    setSuccessMsg('');
+  };
+
   const handleTabSwitch = (signUpMode) => {
-    setIsSignUp(signUpMode);
+    if (isDriverPortal) {
+      setDriverSignUp(signUpMode);
+    } else {
+      setOperatorSignUp(signUpMode);
+    }
     setErrorMsg('');
     setSuccessMsg('');
   };
@@ -58,8 +74,8 @@ export default function NexLogixAuth({ onAuthSuccess }) {
         setErrorMsg('Please enter your full name.');
         return;
       }
-      if (!phone.trim()) {
-        setErrorMsg('Please enter your phone number.');
+      if (!/^\d{10}$/.test(phone)) {
+        setErrorMsg('Phone number must be exactly 10 digits.');
         return;
       }
     }
@@ -72,6 +88,8 @@ export default function NexLogixAuth({ onAuthSuccess }) {
           password,
           fullName: isSignUp ? fullName : undefined,
           phone: isSignUp ? phone : undefined,
+          role: isDriverPortal ? 'Driver' : 'Operator',
+          portalMode,
           isSignUp,
           rememberMe,
         });
@@ -90,16 +108,16 @@ export default function NexLogixAuth({ onAuthSuccess }) {
 
   return (
     <div className="relative min-h-screen w-full bg-[#170D0A] flex flex-col justify-center items-center px-4 py-12 selection:bg-[#FFB500] selection:text-[#351C15] overflow-hidden">
-      
+
       {/* 1. Background Ambient Glow */}
-      <div 
-        className="absolute top-0 inset-x-0 h-96 bg-gradient-to-b from-[#FFB500]/10 via-[#351C15]/20 to-transparent blur-3xl pointer-events-none" 
-        aria-hidden="true" 
+      <div
+        className="absolute top-0 inset-x-0 h-96 bg-gradient-to-b from-[#FFB500]/10 via-[#351C15]/20 to-transparent blur-3xl pointer-events-none"
+        aria-hidden="true"
       />
 
-      <div 
+      <div
         className="absolute w-[520px] h-[520px] rounded-full bg-radial from-[#FFB500]/5 via-[#351C15]/10 to-transparent blur-3xl pointer-events-none -z-0"
-        aria-hidden="true" 
+        aria-hidden="true"
       />
 
       {/* Main Container */}
@@ -110,53 +128,93 @@ export default function NexLogixAuth({ onAuthSuccess }) {
           <div className="relative group mb-3">
             <div className="absolute -inset-1.5 rounded-2xl bg-gradient-to-r from-[#FFB500]/30 to-[#F0AA00]/10 blur-sm group-hover:blur-md transition duration-300" />
             <div className="relative flex items-center justify-center w-16 h-16 rounded-2xl bg-[#351C15] border border-[#FFB500]/40 shadow-xl shadow-[#FFB500]/10">
-              <Shield className="w-8 h-8 text-[#FFB500] drop-shadow-[0_0_8px_rgba(255,181,0,0.4)]" />
-              <Package className="w-4 h-4 text-amber-200 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-90" />
+              {isDriverPortal ? (
+                <Truck className="w-8 h-8 text-[#FFB500] drop-shadow-[0_0_8px_rgba(255,181,0,0.4)]" />
+              ) : (
+                <>
+                  <Shield className="w-8 h-8 text-[#FFB500] drop-shadow-[0_0_8px_rgba(255,181,0,0.4)]" />
+                  <Package className="w-4 h-4 text-amber-200 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-90" />
+                </>
+              )}
             </div>
           </div>
 
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#351C15]/70 border border-[#4A281E] text-xs font-extrabold tracking-widest text-[#FFB500] uppercase mb-2">
             <span className="w-2 h-2 rounded-full bg-[#FFB500] animate-pulse" />
-            NexLogix
+            {isDriverPortal ? 'NexLogix · Driver Portal' : 'NexLogix · Dispatch'}
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-            {isSignUp ? 'Create NexLogix Account' : 'Sign in to NexLogix'}
+            {isDriverPortal
+              ? isSignUp
+                ? 'Create Driver Account'
+                : 'Driver Sign In'
+              : isSignUp
+                ? 'Create Operator Account'
+                : 'Sign in to NexLogix'}
           </h1>
 
           <p className="text-sm text-amber-100/70 mt-2 max-w-sm sm:max-w-md leading-relaxed">
-            {isSignUp
-              ? 'Enter your name, phone, and credentials to register your NexLogix account'
-              : 'Logistics intelligence platform for enterprise shipment management'}
+            {isDriverPortal
+              ? isSignUp
+                ? 'Register as a NexLogix fleet driver to receive assigned routes and live dispatch changes'
+                : 'Access your assigned delivery routes, live route changes, and stop manifest'
+              : isSignUp
+                ? 'Enter your name, phone, and credentials to register your dispatch operator account'
+                : 'Logistics intelligence platform for enterprise shipment management'}
           </p>
         </div>
 
         {/* 3. Card Container */}
         <div className="w-full rounded-3xl border border-[#4A281E] bg-[#23120E]/90 p-7 sm:p-9 shadow-2xl backdrop-blur-xl space-y-6">
-          
-          {/* 4. Sign In / Sign Up Segmented Tab Switcher */}
+
+          {/* Portal Switcher: Dispatch vs Driver */}
+          <div className="grid grid-cols-2 bg-[#120704] border border-[#4A281E] rounded-2xl p-1.5 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handlePortalSwitch('operator')}
+              className={`py-2.5 px-3 text-xs font-extrabold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${!isDriverPortal
+                ? 'bg-[#351C15] text-[#FFB500] border border-[#FFB500]/50 shadow-sm'
+                : 'text-amber-200/55 hover:text-white'
+                }`}
+            >
+              <Shield className="w-4 h-4" />
+              <span>Dispatch</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePortalSwitch('driver')}
+              className={`py-2.5 px-3 text-xs font-extrabold rounded-xl flex items-center justify-center gap-2 transition-all cursor-pointer ${isDriverPortal
+                ? 'bg-[#351C15] text-[#FFB500] border border-[#FFB500]/50 shadow-sm'
+                : 'text-amber-200/55 hover:text-white'
+                }`}
+            >
+              <Truck className="w-4 h-4" />
+              <span>Driver Portal</span>
+            </button>
+          </div>
+
+          {/* 4. Separate Sign In / Sign Up Segmented Tab Switcher for the Active Portal */}
           <div className="grid grid-cols-2 bg-[#170D0A] border border-[#4A281E] rounded-xl p-1.5 gap-1.5">
             <button
               type="button"
               onClick={() => handleTabSwitch(false)}
-              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${
-                !isSignUp
-                  ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
-                  : 'text-amber-200/60 hover:text-white'
-              }`}
+              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${!isSignUp
+                ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
+                : 'text-amber-200/60 hover:text-white'
+                }`}
             >
-              Sign In
+              {isDriverPortal ? 'Driver Sign In' : 'Sign In'}
             </button>
             <button
               type="button"
               onClick={() => handleTabSwitch(true)}
-              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${
-                isSignUp
-                  ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
-                  : 'text-amber-200/60 hover:text-white'
-              }`}
+              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${isSignUp
+                ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
+                : 'text-amber-200/60 hover:text-white'
+                }`}
             >
-              Sign Up
+              {isDriverPortal ? 'Driver Sign Up' : 'Sign Up'}
             </button>
           </div>
 
@@ -177,7 +235,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
 
           {/* 5. Form Inputs */}
           <form onSubmit={handleSubmit} className="space-y-4">
-            
+
             {/* Full Name (Sign Up only) */}
             {isSignUp && (
               <div className="space-y-1.5 transition-all">
@@ -207,9 +265,12 @@ export default function NexLogixAuth({ onAuthSuccess }) {
                   <Phone className="absolute left-3.5 w-5 h-5 text-amber-300/40 pointer-events-none" />
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="Enter phone number (e.g. +1 555-019-2834)..."
+                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="Enter 10-digit phone number (e.g. 9876543210)"
                     className="w-full bg-[#170D0A] border border-[#4A281E] rounded-xl pl-11 pr-4 py-3 text-sm text-white placeholder-amber-200/30 focus:outline-none focus:ring-2 focus:ring-[#FFB500]/50 focus:border-[#FFB500] transition-all"
                   />
                 </div>
@@ -300,7 +361,15 @@ export default function NexLogixAuth({ onAuthSuccess }) {
                 </>
               ) : (
                 <>
-                  <span>{isSignUp ? 'Create NexLogix Account' : 'Sign In to NexLogix'}</span>
+                  <span>
+                    {isDriverPortal
+                      ? isSignUp
+                        ? 'Create Driver Account'
+                        : 'Sign In to Driver Portal'
+                      : isSignUp
+                        ? 'Create NexLogix Account'
+                        : 'Sign In to NexLogix'}
+                  </span>
                   <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
                 </>
               )}

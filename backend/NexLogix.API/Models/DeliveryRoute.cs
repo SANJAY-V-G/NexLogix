@@ -22,6 +22,11 @@ public class DeliveryRoute
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
+    // Optional link to Driver User account
+    public int? DriverUserId { get; set; }
+    [ForeignKey(nameof(DriverUserId))]
+    public User? DriverUser { get; set; }
+
     // Foreign Key to Hub
     public int HubId { get; set; }
     [ForeignKey(nameof(HubId))]
@@ -29,4 +34,5 @@ public class DeliveryRoute
 
     // Navigation
     public ICollection<Shipment> Shipments { get; set; } = new List<Shipment>();
+    public ICollection<DriverAssignmentChange> Changes { get; set; } = new List<DriverAssignmentChange>();
 }

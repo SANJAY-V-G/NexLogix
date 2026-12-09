@@ -44,12 +44,17 @@ public class AuthService : IAuthService
     // ── Register ──────────────────────────────────────────────────────────────
 
     public async Task<AuthResponseDto> RegisterAsync(
-        string fullName, string email, string phone, string password)
+        string fullName, string email, string phone, string password, string? role = null)
     {
         // 1. Normalise
         email    = email.Trim().ToLowerInvariant();
         fullName = fullName.Trim();
         phone    = phone.Trim();
+
+        // Only allow Operator or Driver via public self-registration
+        var normalizedRole = string.Equals(role?.Trim(), "Driver", StringComparison.OrdinalIgnoreCase)
+            ? "Driver"
+            : "Operator";
 
         // 2. Validate inputs
         ValidateRegistrationInputs(fullName, email, phone, password);
@@ -68,13 +73,29 @@ public class AuthService : IAuthService
             Email        = email,
             Phone        = phone,
             PasswordHash = passwordHash,
-            Role         = "Operator",
+            Role         = normalizedRole,
             CreatedAt    = DateTime.UtcNow,
             LastLoginAt  = DateTime.UtcNow,
         };
 
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
+
+        // Auto-link any matching unlinked route if the new user registered as a Driver
+        if (normalizedRole == "Driver")
+        {
+            var matchingRoutes = await _db.Routes
+                .Where(r => r.DriverUserId == null && r.DriverName.ToLower() == fullName.ToLower())
+                .ToListAsync();
+
+            if (matchingRoutes.Count > 0)
+            {
+                foreach (var route in matchingRoutes)
+                    route.DriverUserId = user.Id;
+
+                await _db.SaveChangesAsync();
+            }
+        }
 
         return BuildAuthResponse(user);
     }
@@ -99,8 +120,8 @@ public class AuthService : IAuthService
         if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))
             throw new ArgumentException("A valid email address is required.");
 
-        if (string.IsNullOrWhiteSpace(phone))
-            throw new ArgumentException("Phone number is required.");
+        if (string.IsNullOrWhiteSpace(phone) || phone.Length != 10 || !phone.All(char.IsAsciiDigit))
+            throw new ArgumentException("Phone number must be exactly 10 digits.");
 
         if (string.IsNullOrWhiteSpace(password) || password.Length < 8)
             throw new ArgumentException("Password must be at least 8 characters.");

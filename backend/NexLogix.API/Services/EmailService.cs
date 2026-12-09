@@ -80,6 +80,7 @@ public class EmailService : IEmailService
 
             message.To.Add(new MailAddress(recipientEmail, recipientName));
 
+            _logger.LogInformation("Mail sending started via Gmail SMTP ({SmtpHost}:{SmtpPort}) to {Email} for shipment {Tracking}.", smtpHost, smtpPort, recipientEmail, trackingNumber);
             await client.SendMailAsync(message);
             _logger.LogInformation("Real Gmail SMTP email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
             return true;

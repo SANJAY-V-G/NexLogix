@@ -22,11 +22,12 @@ public class User
     public string PasswordHash { get; set; } = string.Empty;
 
     [MaxLength(50)]
-    public string Role { get; set; } = "Operator"; // Operator | Manager | Admin
+    public string Role { get; set; } = "Operator"; // Operator | Manager | Admin | Driver
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
 
     // Navigation
     public ICollection<Shipment> Shipments { get; set; } = new List<Shipment>();
+    public ICollection<DeliveryRoute> DriverRoutes { get; set; } = new List<DeliveryRoute>();
 }

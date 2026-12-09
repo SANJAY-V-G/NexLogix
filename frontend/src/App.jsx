@@ -2,6 +2,7 @@ import React from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import AuthPage from './pages/AuthPage';
 import DashboardPage from './pages/DashboardPage';
+import DriverPortalPage from './pages/DriverPortalPage';
 import SmartLinkPortalPage from './pages/SmartLinkPortalPage';
 
 function AppRoutes() {
@@ -12,8 +13,13 @@ function AppRoutes() {
     return <SmartLinkPortalPage />;
   }
 
-  // Simple state-based routing — no react-router-dom needed
-  return user ? <DashboardPage /> : <AuthPage />;
+  if (!user) return <AuthPage />;
+
+  if (user.role?.toLowerCase() === 'driver') {
+    return <DriverPortalPage />;
+  }
+
+  return <DashboardPage />;
 }
 
 export default function App() {

@@ -11,8 +11,9 @@ public class NexLogixDbContext : DbContext
     public DbSet<Hub>               Hubs               { get; set; }
     public DbSet<DeliveryRoute>     Routes             { get; set; }
     public DbSet<Shipment>          Shipments          { get; set; }
-    public DbSet<Customer>          Customers          { get; set; }
-    public DbSet<DeliveryException> DeliveryExceptions { get; set; }
+    public DbSet<Customer>               Customers               { get; set; }
+    public DbSet<DeliveryException>      DeliveryExceptions      { get; set; }
+    public DbSet<DriverAssignmentChange> DriverAssignmentChanges { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -33,6 +34,13 @@ public class NexLogixDbContext : DbContext
             .WithMany(h => h.Routes)
             .HasForeignKey(r => r.HubId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // User (Driver) → Routes (one-to-many, optional)
+        modelBuilder.Entity<DeliveryRoute>()
+            .HasOne(r => r.DriverUser)
+            .WithMany(u => u.DriverRoutes)
+            .HasForeignKey(r => r.DriverUserId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         // Hub → Shipments (one-to-many, optional)
         modelBuilder.Entity<Shipment>()
@@ -68,5 +76,27 @@ public class NexLogixDbContext : DbContext
             .WithMany(s => s.Exceptions)
             .HasForeignKey(e => e.ShipmentId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // DriverAssignmentChange → DriverUser / Route / Shipment
+        modelBuilder.Entity<DriverAssignmentChange>()
+            .HasOne(c => c.DriverUser)
+            .WithMany()
+            .HasForeignKey(c => c.DriverUserId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<DriverAssignmentChange>()
+            .HasOne(c => c.Route)
+            .WithMany(r => r.Changes)
+            .HasForeignKey(c => c.RouteId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<DriverAssignmentChange>()
+            .HasOne(c => c.Shipment)
+            .WithMany()
+            .HasForeignKey(c => c.ShipmentId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<DriverAssignmentChange>()
+            .HasIndex(c => new { c.DriverUserId, c.IsAcknowledged, c.CreatedAt });
     }
 }

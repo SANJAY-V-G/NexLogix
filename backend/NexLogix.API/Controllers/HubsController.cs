@@ -14,15 +14,18 @@ public class HubsController : ControllerBase
 {
     private readonly NexLogixDbContext _db;
     private readonly IHttpClientFactory _httpFactory;
+    private readonly Services.IDriverChangeService _driverChanges;
     private readonly ILogger<HubsController> _logger;
 
     public HubsController(
         NexLogixDbContext db,
         IHttpClientFactory httpFactory,
+        Services.IDriverChangeService driverChanges,
         ILogger<HubsController> logger)
     {
         _db = db;
         _httpFactory = httpFactory;
+        _driverChanges = driverChanges;
         _logger = logger;
     }
 
@@ -105,40 +108,62 @@ public class HubsController : ControllerBase
         var totalBays = scopedHubs.Sum(h => h.TotalBays);
         var routes = scopedHubs.SelectMany(h => h.Routes).ToList();
         var shipments = scopedHubs.SelectMany(h => h.Shipments).ToList();
+        bool IsMitigatedOrDelivered(Models.Shipment s)
+        {
+            var st = s.Status ?? string.Empty;
+            return st.Equals("Delivered", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Re-routed", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Pre-Alerted", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Optimized", StringComparison.OrdinalIgnoreCase);
+        }
+
+        bool IsHubBottleneckException(string? type) =>
+            !string.IsNullOrWhiteSpace(type) &&
+            (type.Contains("Hub", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Weather", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Line-haul", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("ML", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Delay", StringComparison.OrdinalIgnoreCase));
+
         var openExceptions = shipments
             .SelectMany(s => s.Exceptions)
             .Where(e => !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        var delayedOrHighRiskShipments = shipments
-            .Where(s => (s.RiskScore ?? 0) >= 75
-                        || s.Status.Contains("delay", StringComparison.OrdinalIgnoreCase)
-                        || s.Status.Contains("hold", StringComparison.OrdinalIgnoreCase)
-                        || s.Status.Contains("backlog", StringComparison.OrdinalIgnoreCase)
-                        || s.Exceptions.Any(e => !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase)))
+        var hubOpenExceptions = openExceptions
+            .Where(e => IsHubBottleneckException(e.ExceptionType))
             .ToList();
 
-        // Compute hub-specific KPI metrics from live DB state
+        var delayedOrHighRiskShipments = shipments
+            .Where(s => !IsMitigatedOrDelivered(s) &&
+                        ((s.Status ?? string.Empty).Contains("delay", StringComparison.OrdinalIgnoreCase)
+                         || (s.Status ?? string.Empty).Contains("hold", StringComparison.OrdinalIgnoreCase)
+                         || (s.Status ?? string.Empty).Contains("backlog", StringComparison.OrdinalIgnoreCase)
+                         || s.Exceptions.Any(e =>
+                             !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase)
+                             && IsHubBottleneckException(e.ExceptionType))))
+            .ToList();
+
+        // Compute hub-specific KPI metrics from live DB state (hub-stuck & hub-exception parcels)
         const int benchmarkMins = 19;
         var pressureRatio = shipments.Count > 0
             ? (double)delayedOrHighRiskShipments.Count / shipments.Count
             : 0.0;
 
-        var avgProcessingMins = benchmarkMins + (int)Math.Round(openExceptions.Count * 3.5 + pressureRatio * 10.0);
+        var avgProcessingMins = benchmarkMins + (int)Math.Round(hubOpenExceptions.Count * 3.5 + pressureRatio * 10.0);
         var slaDeltaMins = avgProcessingMins - benchmarkMins;
 
-        var rawOccupied = (int)Math.Ceiling(routes.Count * 1.4 + openExceptions.Count * 1.5 + shipments.Count * 0.4);
+        var rawOccupied = (int)Math.Ceiling(routes.Count * 1.4 + hubOpenExceptions.Count * 1.5 + shipments.Count * 0.4);
         var occupiedBays = Math.Clamp(rawOccupied, Math.Min(totalBays, Math.Max(1, routes.Count)), totalBays);
         var bayUtilizationPct = totalBays > 0 ? (int)Math.Round((double)occupiedBays / totalBays * 100.0) : 0;
 
-        var downstreamImpacted = delayedOrHighRiskShipments.Count;
         var fleetVehiclesStaged = Math.Max(routes.Count * 2, routes.Count + shipments.Count);
-        var delayedAtSortation = openExceptions.Count;
+        var delayedAtSortation = hubOpenExceptions.Count;
 
         // ── ML Wiring 1: Live Hub Cascading Risk & Bottleneck Drivers ─────────
         var avgWeight = shipments.Any() ? Math.Max(0.5, shipments.Average(s => s.WeightKg ?? 3.5)) : 3.5;
         var avgStops = routes.Any() ? routes.Average(r => r.TotalStops) : 26.0;
-        var hubOnTimeRate = Math.Clamp(0.92 - (openExceptions.Count * 0.08) - (pressureRatio * 0.20), 0.50, 0.96);
+        var hubOnTimeRate = Math.Clamp(0.92 - (hubOpenExceptions.Count * 0.08) - (pressureRatio * 0.20), 0.50, 0.96);
         var hasWeather = shipments.Any(s =>
             s.Status.Contains("weather", StringComparison.OrdinalIgnoreCase) ||
             s.Exceptions.Any(e => e.ExceptionType.Contains("Weather", StringComparison.OrdinalIgnoreCase)));
@@ -157,7 +182,7 @@ public class HubsController : ControllerBase
         var mlPowered = mlHubResult != null;
         var mlHubRiskPct = mlHubResult != null
             ? Math.Round(mlHubResult.RiskScorePct > 0 ? mlHubResult.RiskScorePct : mlHubResult.RiskScore * 100.0, 1)
-            : Math.Round(Math.Clamp(pressureRatio * 85.0 + openExceptions.Count * 8.0, 12.0, 96.0), 1);
+            : Math.Round(Math.Clamp(pressureRatio * 85.0 + hubOpenExceptions.Count * 8.0, 12.0, 96.0), 1);
         var mlHubRiskLevel = mlHubResult?.RiskLevel
             ?? (mlHubRiskPct >= 70.0 ? "Critical" : (mlHubRiskPct >= 45.0 ? "Moderate" : "Stable"));
         var mlConfidencePct = mlHubResult != null
@@ -165,9 +190,67 @@ public class HubsController : ControllerBase
             : 65.0;
         var mlTopFactors = mlHubResult?.TopFactors ?? new List<string> { "DB congestion heuristic (ML offline)" };
 
-        // 4-Stage Heatmap derived from hub's open exceptions & bay utilization
-        var hasCriticalBelt = openExceptions.Count >= 2 || pressureRatio >= 0.5;
-        var hasWarningBelt = !hasCriticalBelt && (openExceptions.Count == 1 || pressureRatio >= 0.25);
+        // Live Hub-to-Route Delay Feed: combine all parcels currently stuck in the scoped hub(s)
+        var alerts = new List<HubAlertDto>();
+        var alertedShipmentIds = new HashSet<int>();
+
+        foreach (var ex in openExceptions
+            .Where(e => e.Shipment != null &&
+                        !IsMitigatedOrDelivered(e.Shipment) &&
+                        (IsHubBottleneckException(e.ExceptionType) ||
+                         (e.Shipment.Status ?? string.Empty).Contains("delay", StringComparison.OrdinalIgnoreCase) ||
+                         (e.Shipment.Status ?? string.Empty).Contains("hold", StringComparison.OrdinalIgnoreCase) ||
+                         (e.Shipment.Status ?? string.Empty).Contains("backlog", StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(e => e.Shipment?.RiskScore ?? 0))
+        {
+            if (ex.Shipment == null || !alertedShipmentIds.Add(ex.Shipment.Id)) continue;
+            var route = routes.FirstOrDefault(r => r.Id == ex.Shipment.RouteId);
+            var routeLabel = route != null ? $"Route {route.RouteCode}" : "Inbound Sortation";
+            var minsAgo = Math.Max(1, (int)Math.Round((DateTime.UtcNow - ex.ReportedAt).TotalMinutes));
+            var severity = (ex.Shipment.RiskScore ?? 0) >= 85 ? "Critical" : "Warning";
+
+            alerts.Add(new HubAlertDto(
+                Id: ex.Id,
+                ShipmentId: ex.Shipment.Id,
+                TrackingNumber: ex.Shipment.TrackingNumber,
+                Severity: severity,
+                Title: $"{ex.ExceptionType} ({ex.Shipment.TrackingNumber})",
+                ImpactedRoutes: $"→ {routeLabel} ({route?.DriverName ?? "Assigned Driver"})",
+                AffectedCountText: $"Risk {Math.Round(ex.Shipment.RiskScore ?? 85)}% · {ex.Shipment.Status}",
+                RaisedAgo: minsAgo < 60 ? $"Raised {minsAgo}m ago" : $"Raised {minsAgo / 60}h ago",
+                ActionType: severity == "Critical" ? "pre-alert" : "reassign"
+            ));
+        }
+
+        foreach (var ship in delayedOrHighRiskShipments
+            .Where(s => !alertedShipmentIds.Contains(s.Id) &&
+                        ((s.Status ?? string.Empty).Contains("delay", StringComparison.OrdinalIgnoreCase) ||
+                         (s.Status ?? string.Empty).Contains("hold", StringComparison.OrdinalIgnoreCase) ||
+                         (s.Status ?? string.Empty).Contains("backlog", StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(s => s.RiskScore ?? 0))
+        {
+            alertedShipmentIds.Add(ship.Id);
+            var route = routes.FirstOrDefault(r => r.Id == ship.RouteId);
+            var severity = (ship.RiskScore ?? 0) >= 85 ? "Critical" : "Warning";
+            alerts.Add(new HubAlertDto(
+                Id: ship.Id,
+                ShipmentId: ship.Id,
+                TrackingNumber: ship.TrackingNumber,
+                Severity: severity,
+                Title: $"{ship.Status} ({ship.TrackingNumber})",
+                ImpactedRoutes: $"→ Route {route?.RouteCode ?? "Standby"} ({route?.DriverName ?? "Assigned Driver"})",
+                AffectedCountText: $"Risk {Math.Round(ship.RiskScore ?? 75)}% · Stuck at sortation",
+                RaisedAgo: "Live telemetry",
+                ActionType: severity == "Critical" ? "pre-alert" : "reassign"
+            ));
+        }
+
+        // Keep KPI Downstream count aligned 1:1 with the hub-stuck parcels shown in the Delay Feed
+        var downstreamImpacted = alerts.Count;
+
+        // 4-Stage Heatmap derived from actual hub-stuck parcels & hub bottleneck exceptions
+        var hasCriticalBelt = alerts.Count >= 2 || hubOpenExceptions.Count >= 2;
+        var hasWarningBelt = !hasCriticalBelt && (alerts.Count == 1 || hubOpenExceptions.Count == 1);
 
         var sortationLanes = new[]
         {
@@ -198,11 +281,11 @@ public class HubsController : ControllerBase
         var dispatchBays = Enumerable.Range(startBay, Math.Min(4, totalBays))
             .Select((b, idx) => new DispatchBayDto(
                 Code: $"B-{b:D2}",
-                Status: (idx == 3 && bayUtilizationPct >= 75) ? "Warning" : "Optimal"
+                Status: (idx == 3 && (hasCriticalBelt || bayUtilizationPct >= 85)) ? "Warning" : "Optimal"
             ))
             .ToList();
 
-        var bayAlertNote = bayUtilizationPct >= 75
+        var bayAlertNote = (hasCriticalBelt || bayUtilizationPct >= 85)
             ? $"Bay {startBay + dispatchBays.Count - 1}: Driver Wait > {Math.Max(12, slaDeltaMins + 8)}m"
             : "All dispatch bays within SLA";
 
@@ -222,41 +305,6 @@ public class HubsController : ControllerBase
                 IsPeak: volume > capacityThreshold
             );
         }).ToList();
-
-        // Live Hub-to-Route Delay Feed built from real open exceptions + high-risk shipments
-        var alerts = new List<HubAlertDto>();
-        foreach (var ex in openExceptions.OrderByDescending(e => e.Shipment?.RiskScore ?? 0).Take(4))
-        {
-            var route = routes.FirstOrDefault(r => r.Id == ex.Shipment?.RouteId);
-            var routeLabel = route != null ? $"Route {route.RouteCode}" : "Inbound Sortation";
-            var minsAgo = Math.Max(1, (int)Math.Round((DateTime.UtcNow - ex.ReportedAt).TotalMinutes));
-            var severity = (ex.Shipment?.RiskScore ?? 0) >= 85 ? "Critical" : "Warning";
-
-            alerts.Add(new HubAlertDto(
-                Id: ex.Id,
-                Severity: severity,
-                Title: $"{ex.ExceptionType} ({ex.Shipment?.TrackingNumber ?? "Parcel"})",
-                ImpactedRoutes: $"→ Impacts {routeLabel} ({route?.DriverName ?? "Assigned Driver"})",
-                AffectedCountText: $"Risk Score {Math.Round(ex.Shipment?.RiskScore ?? 85)}% · {ex.Description}",
-                RaisedAgo: minsAgo < 60 ? $"Raised {minsAgo}m ago" : $"Raised {minsAgo / 60}h ago",
-                ActionType: severity == "Critical" ? "pre-alert" : "reassign"
-            ));
-        }
-
-        if (alerts.Count == 0 && delayedOrHighRiskShipments.Count > 0)
-        {
-            var topShip = delayedOrHighRiskShipments.OrderByDescending(s => s.RiskScore ?? 0).First();
-            var route = routes.FirstOrDefault(r => r.Id == topShip.RouteId);
-            alerts.Add(new HubAlertDto(
-                Id: topShip.Id,
-                Severity: "Warning",
-                Title: $"Elevated Route Risk ({topShip.TrackingNumber})",
-                ImpactedRoutes: $"→ Impacts Route {route?.RouteCode ?? "Standby"}",
-                AffectedCountText: $"{delayedOrHighRiskShipments.Count} shipments monitored for SLA drift",
-                RaisedAgo: "Live telemetry",
-                ActionType: "reassign"
-            ));
-        }
 
         return Ok(new
         {
@@ -337,6 +385,18 @@ public class HubsController : ControllerBase
                 lastMlScore = scorePct;
                 reScoredCount++;
             }
+
+            await _driverChanges.StageChangeAsync(new Services.DriverChangeInput(
+                ChangeType: "PreAlertShift",
+                Title: $"Delivery Window Shifted +45m — {s.TrackingNumber}",
+                Summary: $"Hub Telematics issued a driver pre-alert and shifted the scheduled delivery window +45m for {s.TrackingNumber}.",
+                Severity: "High",
+                Source: "Hub Telematics",
+                RouteId: s.RouteId,
+                ShipmentId: s.Id,
+                PreviousValue: s.ScheduledDelivery.AddMinutes(-45).ToString("HH:mm 'UTC'"),
+                NewValue: s.ScheduledDelivery.ToString("HH:mm 'UTC (+45m)'")
+            ));
         }
 
         await _db.SaveChangesAsync();
@@ -377,9 +437,15 @@ public class HubsController : ControllerBase
         if (hubId.HasValue && hubId.Value > 0)
             query = query.Where(s => s.HubId == hubId.Value);
 
-        var delayedAtHub = await query
-            .Where(s => s.Status.Contains("delay") || s.Status.Contains("backlog"))
+        var hubShipments = await query
+            .Include(s => s.Exceptions)
             .ToListAsync();
+
+        var delayedAtHub = hubShipments
+            .Where(s => s.Status.Contains("delay", StringComparison.OrdinalIgnoreCase)
+                        || s.Status.Contains("backlog", StringComparison.OrdinalIgnoreCase)
+                        || s.Status.Contains("hold", StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
         // ML Wiring 2: Re-score bay-reassigned shipments via NexLogix.ML
         var reScoredCount = 0;
@@ -406,6 +472,18 @@ public class HubsController : ControllerBase
                 lastMlScore = scorePct;
                 reScoredCount++;
             }
+
+            await _driverChanges.StageChangeAsync(new Services.DriverChangeInput(
+                ChangeType: "BayReassign",
+                Title: $"Standby Bay Re-Route — {s.TrackingNumber}",
+                Summary: $"Parcel {s.TrackingNumber} moved from congested sortation lane to Standby Bay for pickup.",
+                Severity: "High",
+                Source: "Hub Telematics",
+                RouteId: s.RouteId,
+                ShipmentId: s.Id,
+                PreviousValue: s.OriginAddress ?? "Primary Bay",
+                NewValue: "Standby Bay · Active Load"
+            ));
         }
 
         await _db.SaveChangesAsync();
@@ -420,6 +498,133 @@ public class HubsController : ControllerBase
             reassignedCount = delayedAtHub.Count,
             mlReScored = reScoredCount,
             message = $"Bay traffic re-routed to Standby Bay for {delayedAtHub.Count} shipment(s).{mlNote}"
+        });
+    }
+
+    /// <summary>
+    /// Combined one-click hub bottleneck fix: pre-alerts drivers (+45m), re-routes stuck
+    /// parcels to standby bay, resolves hub/transit exceptions, and re-scores via NexLogix.ML.
+    /// </summary>
+    [HttpPost("fix-bottleneck")]
+    public async Task<IActionResult> FixHubBottleneck([FromQuery] int? hubId = null, [FromQuery] int? shipmentId = null)
+    {
+        var query = _db.Shipments
+            .Include(s => s.Exceptions)
+            .Include(s => s.Route)
+            .AsQueryable();
+
+        if (shipmentId.HasValue && shipmentId.Value > 0)
+            query = query.Where(s => s.Id == shipmentId.Value);
+        else if (hubId.HasValue && hubId.Value > 0)
+            query = query.Where(s => s.HubId == hubId.Value);
+
+        var hubShipments = await query.ToListAsync();
+
+        bool IsMitigatedOrDelivered(Models.Shipment s)
+        {
+            var st = s.Status ?? string.Empty;
+            return st.Equals("Delivered", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Re-routed", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Pre-Alerted", StringComparison.OrdinalIgnoreCase)
+                || st.StartsWith("Optimized", StringComparison.OrdinalIgnoreCase);
+        }
+
+        bool IsHubBottleneckException(string? type) =>
+            !string.IsNullOrWhiteSpace(type) &&
+            (type.Contains("Hub", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Weather", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Line-haul", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("ML", StringComparison.OrdinalIgnoreCase) ||
+             type.Contains("Delay", StringComparison.OrdinalIgnoreCase));
+
+        var stuckShipments = hubShipments
+            .Where(s => !IsMitigatedOrDelivered(s) &&
+                        (shipmentId.HasValue && shipmentId.Value > 0
+                         || (s.Status ?? string.Empty).Contains("delay", StringComparison.OrdinalIgnoreCase)
+                         || (s.Status ?? string.Empty).Contains("backlog", StringComparison.OrdinalIgnoreCase)
+                         || (s.Status ?? string.Empty).Contains("hold", StringComparison.OrdinalIgnoreCase)
+                         || s.Exceptions.Any(e =>
+                             !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase)
+                             && IsHubBottleneckException(e.ExceptionType))))
+            .ToList();
+
+        var reScoredCount = 0;
+        var resolvedExceptionsCount = 0;
+        double? lastMlScore = null;
+
+        foreach (var s in stuckShipments)
+        {
+            s.ScheduledDelivery = s.ScheduledDelivery.AddMinutes(45);
+            s.Status = "Re-routed · Standby Bay (+45m)";
+
+            foreach (var ex in s.Exceptions.Where(e =>
+                         !string.Equals(e.Status, "Resolved", StringComparison.OrdinalIgnoreCase) &&
+                         IsHubBottleneckException(e.ExceptionType)))
+            {
+                ex.Status = "Resolved";
+                ex.ResolvedAt = DateTime.UtcNow;
+                const string fixSuffix = "[Fixed via Hub Telematics Standby Bay & +45m Window]";
+                var updatedDesc = string.IsNullOrWhiteSpace(ex.Description)
+                    ? fixSuffix
+                    : $"{ex.Description} | {fixSuffix}";
+                ex.Description = updatedDesc.Length > 1000 ? updatedDesc[..1000] : updatedDesc;
+                resolvedExceptionsCount++;
+            }
+
+            var ml = await CallMlPredictAsync(
+                shipmentId: s.Id,
+                weightKg: Math.Max(0.5, s.WeightKg ?? 3.5),
+                distanceKm: Math.Max(30.0, (s.Route?.TotalStops ?? 24) * 10.0),
+                scheduledDays: 2,
+                carrierOnTimeRate: 0.94,
+                isPeakSeason: s.ScheduledDelivery.Month is 11 or 12,
+                weatherRiskScore: 0.15
+            );
+
+            if (ml != null)
+            {
+                var scorePct = Math.Round(ml.RiskScorePct > 0 ? ml.RiskScorePct : ml.RiskScore * 100.0, 1);
+                s.RiskScore = scorePct;
+                s.RiskLevel = ml.RiskLevel;
+                lastMlScore = scorePct;
+                reScoredCount++;
+            }
+            else
+            {
+                s.RiskScore = 24.0;
+                s.RiskLevel = "Stable";
+            }
+
+            await _driverChanges.StageChangeAsync(new Services.DriverChangeInput(
+                ChangeType: "BayReassign",
+                Title: $"Standby Bay & +45m Window — {s.TrackingNumber}",
+                Summary: $"Hub Telematics cleared bottleneck for {s.TrackingNumber}: moved to Standby Bay and shifted delivery window +45m.",
+                Severity: "High",
+                Source: "Hub Telematics",
+                RouteId: s.RouteId,
+                ShipmentId: s.Id,
+                PreviousValue: "Hub Delayed / Congested Bay",
+                NewValue: "Re-routed · Standby Bay (+45m)"
+            ));
+        }
+
+        await _db.SaveChangesAsync();
+
+        var mlNote = reScoredCount > 0
+            ? $" ML re-scored {reScoredCount} parcel(s) (latest risk: {lastMlScore}%)."
+            : "";
+
+        var summaryMessage = shipmentId.HasValue && shipmentId.Value > 0 && stuckShipments.Count == 1
+            ? $"Fixed {stuckShipments[0].TrackingNumber} via Standby Bay & +45m pre-alert.{mlNote}"
+            : $"Fixed {stuckShipments.Count} stuck parcel(s) via Standby Bay & +45m pre-alert.{mlNote}";
+
+        return Ok(new
+        {
+            success = true,
+            fixedShipments = stuckShipments.Count,
+            resolvedExceptions = resolvedExceptionsCount,
+            mlReScored = reScoredCount,
+            message = summaryMessage
         });
     }
 
@@ -483,6 +688,8 @@ public record DispatchBayDto(string Code, string Status);
 public record HourlyVolumeDto(string Time, int Volume, bool IsPeak);
 public record HubAlertDto(
     int Id,
+    int ShipmentId,
+    string TrackingNumber,
     string Severity,
     string Title,
     string ImpactedRoutes,

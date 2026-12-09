@@ -32,17 +32,30 @@ DEMO_EMAIL = "sanjay.adm037@gmail.com"
 
 def seed_demo_database():
     engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+    is_mysql = engine.dialect.name == "mysql"
+    q = "`" if is_mysql else '"'
+
+    def sql(statement: str):
+        return text(statement.replace('"', q))
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)
 
-    print("── NexLogix Demo Reset: Clearing operational tables ───────────")
+    print(f"── NexLogix Demo Reset ({engine.dialect.name}): Clearing operational tables ───────────")
     with engine.begin() as conn:
         # Preserve Users so current login credentials stay valid
-        user_id = conn.execute(text('SELECT "Id" FROM "Users" ORDER BY "Id" LIMIT 1')).scalar()
+        user_id = conn.execute(sql('SELECT "Id" FROM "Users" ORDER BY "Id" LIMIT 1')).scalar()
 
-        conn.execute(text(
-            'TRUNCATE TABLE "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers" '
-            'RESTART IDENTITY CASCADE'
-        ))
+        if is_mysql:
+            conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            for table in ["DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers"]:
+                conn.execute(sql(f'DELETE FROM "{table}"'))
+                conn.execute(sql(f'ALTER TABLE "{table}" AUTO_INCREMENT = 1'))
+            conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        else:
+            conn.execute(sql(
+                'TRUNCATE TABLE "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers" '
+                'RESTART IDENTITY CASCADE'
+            ))
 
         # 1. Seed 4 Regional Hubs
         hubs_data = [
@@ -53,13 +66,13 @@ def seed_demo_database():
         ]
         for name, code, loc, bays in hubs_data:
             conn.execute(
-                text(
+                sql(
                     'INSERT INTO "Hubs" ("Name", "Code", "Location", "TotalBays", "CreatedAt") '
                     "VALUES (:name, :code, :loc, :bays, :created)"
                 ),
                 {"name": name, "code": code, "loc": loc, "bays": bays, "created": now - timedelta(days=60)},
             )
-        hubs = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "Code" FROM "Hubs"')).fetchall()}
+        hubs = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "Code" FROM "Hubs"')).fetchall()}
 
         # 2. Seed 11 Delivery Routes across the 4 Hubs
         routes_data = [
@@ -77,7 +90,7 @@ def seed_demo_database():
         ]
         for code, driver, stops, hub_id, status in routes_data:
             conn.execute(
-                text(
+                sql(
                     'INSERT INTO "DeliveryRoutes" ("RouteCode", "DriverName", "TotalStops", "HubId", "Status", "CreatedAt") '
                     "VALUES (:code, :driver, :stops, :hub_id, :status, :created)"
                 ),
@@ -90,7 +103,7 @@ def seed_demo_database():
                     "created": now - timedelta(days=45),
                 },
             )
-        routes = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "RouteCode" FROM "DeliveryRoutes"')).fetchall()}
+        routes = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "RouteCode" FROM "DeliveryRoutes"')).fetchall()}
 
         # 3. Seed 8 Customers (all using sanjay.adm037@gmail.com for live Gmail Smart Link demo)
         customers_data = [
@@ -105,7 +118,7 @@ def seed_demo_database():
         ]
         for name, email, phone, addr in customers_data:
             conn.execute(
-                text(
+                sql(
                     'INSERT INTO "Customers" ("Name", "Email", "Phone", "Address", "CreatedAt") '
                     "VALUES (:name, :email, :phone, :addr, :created)"
                 ),
@@ -117,7 +130,7 @@ def seed_demo_database():
                     "created": now - timedelta(days=30),
                 },
             )
-        customers = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "Name" FROM "Customers"')).fetchall()}
+        customers = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "Name" FROM "Customers"')).fetchall()}
 
         # 4. Seed 16 Curated Shipments spanning all 4 hubs, open exceptions, resolved history, and stable runs
         # Tuple format:
@@ -143,6 +156,35 @@ def seed_demo_database():
             ("NLX-062890", "Severe weather hold", timedelta(minutes=52), None,
              "West Pacific Automated Logistics Depot · R-710", "1200 4th Ave, Seattle, WA 98101",
              7.9, 92.0, 92.0, "Critical", customers["Carlos Mendez"], hubs["WP-DEPOT"], routes["R-710"], timedelta(hours=-2)),
+
+            # --- Additional Hub-Stuck Parcels with realistic variation (TERM-4: 3, TERM-2: 1, HUB-A: 4, WP-DEPOT: 2) ---
+            ("NLX-084488", "Sorting backlog", timedelta(minutes=50), None,
+             "North Regional Hub - Terminal 4 · Belt B", "1410 SW Morrison St, Portland, OR 97205",
+             5.1, 86.0, 86.0, "Critical", customers["Marcus Vance"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
+
+            ("NLX-084522", "Line-haul delay", timedelta(minutes=62), None,
+             "North Regional Hub - Terminal 4 · Inbound 2", "1920 NW Couch St, Portland, OR 97209",
+             6.3, 82.0, 82.0, "Moderate", customers["Chloe Simmons"], hubs["TERM-4"], routes["R-026"], timedelta(hours=-2)),
+
+            ("NLX-073190", "At hub · delayed", timedelta(minutes=45), None,
+             "East Coast Sortation Facility - Hub A · Belt B", "210 Park Ave, New York, NY 10169",
+             6.8, 89.0, 89.0, "Critical", customers["Sophia Patel"], hubs["HUB-A"], routes["R-512"], timedelta(hours=-4)),
+
+            ("NLX-073215", "Conveyor jam delay", timedelta(minutes=70), None,
+             "East Coast Sortation Facility - Hub A · Inbound 2", "75 Wall St, New York, NY 10005",
+             3.7, 81.0, 81.0, "Moderate", customers["Sophia Patel"], hubs["HUB-A"], routes["R-501"], timedelta(hours=-3)),
+
+            ("NLX-073240", "Severe weather hold", timedelta(minutes=38), None,
+             "East Coast Sortation Facility - Hub A · Bay 8", "30 Rockefeller Plaza, New York, NY 10112",
+             9.4, 93.0, 93.0, "Critical", customers["Sophia Patel"], hubs["HUB-A"], routes["R-501"], timedelta(hours=-4)),
+
+            ("NLX-073268", "Sorting backlog", timedelta(minutes=80), None,
+             "East Coast Sortation Facility - Hub A · Belt B", "11 Madison Ave, New York, NY 10010",
+             4.9, 78.0, 78.0, "Moderate", customers["Sophia Patel"], hubs["HUB-A"], routes["R-512"], timedelta(hours=-2)),
+
+            ("NLX-062912", "Conveyor jam delay", timedelta(minutes=58), None,
+             "West Pacific Automated Logistics Depot · Belt C", "901 5th Ave, Seattle, WA 98164",
+             5.6, 85.0, 85.0, "Critical", customers["Carlos Mendez"], hubs["WP-DEPOT"], routes["R-718"], timedelta(hours=-3)),
 
             # --- 1 Escalated Exception Parcel (Hub A) ---
             ("NLX-073104", "Reassigned", timedelta(hours=2, minutes=15), None,
@@ -197,7 +239,7 @@ def seed_demo_database():
             weight, risk, pred_risk, level, cust_id, hub_id, route_id, created_delta
         ) in shipments_data:
             conn.execute(
-                text(
+                sql(
                     'INSERT INTO "Shipments" '
                     '("TrackingNumber", "Status", "ScheduledDelivery", "ActualDelivery", "OriginAddress", "DestinationAddress", '
                     '"WeightKg", "RiskScore", "PredictedRiskScore", "RiskLevel", "CustomerId", "AssignedUserId", "HubId", "RouteId", "CreatedAt") '
@@ -222,7 +264,7 @@ def seed_demo_database():
                     "created": now + created_delta,
                 },
             )
-        shipments = {r[1]: r[0] for r in conn.execute(text('SELECT "Id", "TrackingNumber" FROM "Shipments"')).fetchall()}
+        shipments = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "TrackingNumber" FROM "Shipments"')).fetchall()}
 
         # 5. Seed 12 Distinct DeliveryExceptions (strictly 1 per shipment, spanning Open / Resolved / Escalated)
         exceptions_data = [
@@ -280,7 +322,7 @@ def seed_demo_database():
 
         for ship_id, ex_type, desc, status, reported_at, resolved_at in exceptions_data:
             conn.execute(
-                text(
+                sql(
                     'INSERT INTO "DeliveryExceptions" '
                     '("ShipmentId", "ExceptionType", "Description", "Status", "ReportedAt", "ResolvedAt") '
                     "VALUES (:ship_id, :ex_type, :desc, :status, :reported, :resolved)"
@@ -296,11 +338,11 @@ def seed_demo_database():
             )
 
         counts = {
-            tbl: conn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar()
+            tbl: conn.execute(sql(f'SELECT COUNT(*) FROM "{tbl}"')).scalar()
             for tbl in ["Users", "Hubs", "DeliveryRoutes", "Customers", "Shipments", "DeliveryExceptions"]
         }
 
-    print(f"✓ Seeded PostgreSQL demo database: {counts}")
+    print(f"✓ Seeded {engine.dialect.name} demo database: {counts}")
     print("\n── Retraining ML model on fresh demo data ─────────────────────")
     metrics = train()
     print(f"✓ Demo reset & ML sync complete! Accuracy: {metrics['accuracy']}%")

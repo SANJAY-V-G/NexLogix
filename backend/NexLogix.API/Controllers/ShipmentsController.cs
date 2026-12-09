@@ -16,11 +16,16 @@ public class ShipmentsController : ControllerBase
 {
     private readonly IShipmentService _shipmentService;
     private readonly NexLogixDbContext _db;
+    private readonly IDriverChangeService _driverChanges;
 
-    public ShipmentsController(IShipmentService shipmentService, NexLogixDbContext db)
+    public ShipmentsController(
+        IShipmentService shipmentService,
+        NexLogixDbContext db,
+        IDriverChangeService driverChanges)
     {
         _shipmentService = shipmentService;
         _db = db;
+        _driverChanges = driverChanges;
     }
 
     /// <summary>Get paginated list of shipments.</summary>
@@ -141,6 +146,22 @@ public class ShipmentsController : ControllerBase
                 }
             }
         }
+
+        var interventionSummary = interventions.Count > 0
+            ? string.Join(", ", interventions)
+            : "Standard optimization pass";
+
+        await _driverChanges.StageChangeAsync(new DriverChangeInput(
+            ChangeType: "RouteOptimization",
+            Title: $"Route {routeCode} Dispatched & Optimized",
+            Summary: $"Route Simulator committed {routeShipments.Count} stop(s) with: {interventionSummary}. New SLA breach risk: {parsedRisk:F1}%.",
+            Severity: hasTimeShift ? "High" : "Info",
+            Source: "Route Simulator",
+            RouteId: routeEntity?.Id,
+            DriverUserId: routeEntity?.DriverUserId,
+            PreviousValue: $"Route {routeCode} · Unoptimized",
+            NewValue: $"{dto.TimeAfter ?? "3h 52m"} · Risk {parsedRisk:F1}%"
+        ));
 
         await _db.SaveChangesAsync();
 
