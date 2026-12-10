@@ -18,7 +18,6 @@ import {
 export default function NexLogixAuth({ onAuthSuccess }) {
   const [portalMode, setPortalMode] = useState('operator'); // 'operator' | 'driver'
   const [operatorSignUp, setOperatorSignUp] = useState(false);
-  const [driverSignUp, setDriverSignUp] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -30,7 +29,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
   const [successMsg, setSuccessMsg] = useState('');
 
   const isDriverPortal = portalMode === 'driver';
-  const isSignUp = isDriverPortal ? driverSignUp : operatorSignUp;
+  const isSignUp = !isDriverPortal && operatorSignUp;
 
   const handlePortalSwitch = (nextPortal) => {
     setPortalMode(nextPortal);
@@ -39,11 +38,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
   };
 
   const handleTabSwitch = (signUpMode) => {
-    if (isDriverPortal) {
-      setDriverSignUp(signUpMode);
-    } else {
-      setOperatorSignUp(signUpMode);
-    }
+    setOperatorSignUp(signUpMode);
     setErrorMsg('');
     setSuccessMsg('');
   };
@@ -146,9 +141,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
 
           <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
             {isDriverPortal
-              ? isSignUp
-                ? 'Create Driver Account'
-                : 'Driver Sign In'
+              ? 'Driver Sign In'
               : isSignUp
                 ? 'Create Operator Account'
                 : 'Sign in to NexLogix'}
@@ -156,9 +149,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
 
           <p className="text-sm text-amber-100/70 mt-2 max-w-sm sm:max-w-md leading-relaxed">
             {isDriverPortal
-              ? isSignUp
-                ? 'Register as a NexLogix fleet driver to receive assigned routes and live dispatch changes'
-                : 'Access your assigned delivery routes, live route changes, and stop manifest'
+              ? 'Access your assigned delivery routes, live route changes, and stop manifest'
               : isSignUp
                 ? 'Enter your name, phone, and credentials to register your dispatch operator account'
                 : 'Logistics intelligence platform for enterprise shipment management'}
@@ -194,29 +185,37 @@ export default function NexLogixAuth({ onAuthSuccess }) {
             </button>
           </div>
 
-          {/* 4. Separate Sign In / Sign Up Segmented Tab Switcher for the Active Portal */}
-          <div className="grid grid-cols-2 bg-[#170D0A] border border-[#4A281E] rounded-xl p-1.5 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleTabSwitch(false)}
-              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${!isSignUp
-                ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
-                : 'text-amber-200/60 hover:text-white'
-                }`}
-            >
-              {isDriverPortal ? 'Driver Sign In' : 'Sign In'}
-            </button>
-            <button
-              type="button"
-              onClick={() => handleTabSwitch(true)}
-              className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${isSignUp
-                ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
-                : 'text-amber-200/60 hover:text-white'
-                }`}
-            >
-              {isDriverPortal ? 'Driver Sign Up' : 'Sign Up'}
-            </button>
-          </div>
+          {/* 4. Sign In / Sign Up Switcher (Dispatch only; Drivers are provisioned by Dispatch) */}
+          {!isDriverPortal ? (
+            <div className="grid grid-cols-2 bg-[#170D0A] border border-[#4A281E] rounded-xl p-1.5 gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleTabSwitch(false)}
+                className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${!isSignUp
+                  ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
+                  : 'text-amber-200/60 hover:text-white'
+                  }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabSwitch(true)}
+                className={`py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg transition-all duration-200 cursor-pointer ${isSignUp
+                  ? 'bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25'
+                  : 'text-amber-200/60 hover:text-white'
+                  }`}
+              >
+                Sign Up
+              </button>
+            </div>
+          ) : (
+            <div className="bg-[#170D0A] border border-[#4A281E] rounded-xl p-1.5">
+              <div className="py-2.5 text-xs sm:text-sm uppercase tracking-wider font-extrabold rounded-lg bg-[#FFB500] text-[#351C15] shadow-md shadow-[#FFB500]/25 text-center">
+                Sign In
+              </div>
+            </div>
+          )}
 
           {/* Validation Feedback Messages */}
           {errorMsg && (
@@ -350,9 +349,7 @@ export default function NexLogixAuth({ onAuthSuccess }) {
                 <>
                   <span>
                     {isDriverPortal
-                      ? isSignUp
-                        ? 'Create Driver Account'
-                        : 'Sign In to Driver Portal'
+                      ? 'Sign In to Driver Portal'
                       : isSignUp
                         ? 'Create NexLogix Account'
                         : 'Sign In to NexLogix'}

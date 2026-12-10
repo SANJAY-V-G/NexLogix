@@ -51,10 +51,8 @@ public class AuthService : IAuthService
         fullName = fullName.Trim();
         phone    = phone.Trim();
 
-        // Only allow Operator or Driver via public self-registration
-        var normalizedRole = string.Equals(role?.Trim(), "Driver", StringComparison.OrdinalIgnoreCase)
-            ? "Driver"
-            : "Operator";
+        // Public registration creates Dispatch Operator accounts only; Drivers are created by Dispatch
+        var normalizedRole = "Operator";
 
         // 2. Validate inputs
         ValidateRegistrationInputs(fullName, email, phone, password);
@@ -80,22 +78,6 @@ public class AuthService : IAuthService
 
         _db.Users.Add(user);
         await _db.SaveChangesAsync();
-
-        // Auto-link any matching unlinked route if the new user registered as a Driver
-        if (normalizedRole == "Driver")
-        {
-            var matchingRoutes = await _db.Routes
-                .Where(r => r.DriverUserId == null && r.DriverName.ToLower() == fullName.ToLower())
-                .ToListAsync();
-
-            if (matchingRoutes.Count > 0)
-            {
-                foreach (var route in matchingRoutes)
-                    route.DriverUserId = user.Id;
-
-                await _db.SaveChangesAsync();
-            }
-        }
 
         return BuildAuthResponse(user);
     }
