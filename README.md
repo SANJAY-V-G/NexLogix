@@ -39,7 +39,9 @@ npm run dev                  # → http://localhost:5173
 ### 2 · Backend API (C#)
 ```bash
 cd backend/NexLogix.API
-# Fill in appsettings.json (MySQL connection string, JWT secret)
+cp appsettings.Development.example.json appsettings.Development.json
+# Fill in your local DB password, JWT secret, and email credentials in appsettings.Development.json (gitignored)
+# Never put personal credentials into appsettings.json
 dotnet restore
 dotnet ef database update    # run EF Core migrations
 dotnet run                   # → http://localhost:5000

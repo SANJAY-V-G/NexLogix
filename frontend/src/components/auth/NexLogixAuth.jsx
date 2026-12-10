@@ -296,22 +296,9 @@ export default function NexLogixAuth({ onAuthSuccess }) {
 
             {/* Password (Both) */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs uppercase tracking-wider font-semibold text-amber-200">
-                  Password
-                </label>
-                {!isSignUp && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      alert('Password reset instructions sent to your email.');
-                    }}
-                    className="text-[11px] text-[#FFB500] hover:text-[#F0AA00] transition-colors font-medium cursor-pointer"
-                  >
-                    Forgot password?
-                  </button>
-                )}
-              </div>
+              <label className="block text-xs uppercase tracking-wider font-semibold text-amber-200">
+                Password
+              </label>
               <div className="relative flex items-center">
                 <Lock className="absolute left-3.5 w-5 h-5 text-amber-300/40 pointer-events-none" />
                 <input

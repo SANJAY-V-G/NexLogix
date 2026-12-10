@@ -47,15 +47,19 @@ def seed_demo_database():
 
         if is_mysql:
             conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-            for table in ["DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers"]:
-                conn.execute(sql(f'DELETE FROM "{table}"'))
-                conn.execute(sql(f'ALTER TABLE "{table}" AUTO_INCREMENT = 1'))
+            for table in ["DriverAssignmentChanges", "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers"]:
+                try:
+                    conn.execute(sql(f'DELETE FROM "{table}"'))
+                    conn.execute(sql(f'ALTER TABLE "{table}" AUTO_INCREMENT = 1'))
+                except Exception:
+                    pass
             conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
         else:
-            conn.execute(sql(
-                'TRUNCATE TABLE "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers" '
-                'RESTART IDENTITY CASCADE'
-            ))
+            for table in ["DriverAssignmentChanges", "DeliveryExceptions", "Shipments", "DeliveryRoutes", "Hubs", "Customers"]:
+                try:
+                    conn.execute(sql(f'TRUNCATE TABLE "{table}" RESTART IDENTITY CASCADE'))
+                except Exception:
+                    pass
 
         # 1. Seed 4 Regional Hubs
         hubs_data = [
@@ -88,21 +92,44 @@ def seed_demo_database():
             ("R-710", "A. Petrov", 27, hubs["WP-DEPOT"], "Active"),
             ("R-718", "W. Bradley", 31, hubs["WP-DEPOT"], "Active"),
         ]
+        driver_rows = conn.execute(
+            sql('SELECT "Id", LOWER("FullName") FROM "Users" WHERE "Role" = \'Driver\'')
+        ).fetchall()
+        driver_user_map = {r[1]: r[0] for r in driver_rows}
+
         for code, driver, stops, hub_id, status in routes_data:
-            conn.execute(
-                sql(
-                    'INSERT INTO "DeliveryRoutes" ("RouteCode", "DriverName", "TotalStops", "HubId", "Status", "CreatedAt") '
-                    "VALUES (:code, :driver, :stops, :hub_id, :status, :created)"
-                ),
-                {
-                    "code": code,
-                    "driver": driver,
-                    "stops": stops,
-                    "hub_id": hub_id,
-                    "status": status,
-                    "created": now - timedelta(days=45),
-                },
-            )
+            driver_user_id = driver_user_map.get(driver.lower())
+            try:
+                conn.execute(
+                    sql(
+                        'INSERT INTO "DeliveryRoutes" ("RouteCode", "DriverName", "DriverUserId", "TotalStops", "HubId", "Status", "CreatedAt") '
+                        "VALUES (:code, :driver, :driver_user_id, :stops, :hub_id, :status, :created)"
+                    ),
+                    {
+                        "code": code,
+                        "driver": driver,
+                        "driver_user_id": driver_user_id,
+                        "stops": stops,
+                        "hub_id": hub_id,
+                        "status": status,
+                        "created": now - timedelta(days=45),
+                    },
+                )
+            except Exception:
+                conn.execute(
+                    sql(
+                        'INSERT INTO "DeliveryRoutes" ("RouteCode", "DriverName", "TotalStops", "HubId", "Status", "CreatedAt") '
+                        "VALUES (:code, :driver, :stops, :hub_id, :status, :created)"
+                    ),
+                    {
+                        "code": code,
+                        "driver": driver,
+                        "stops": stops,
+                        "hub_id": hub_id,
+                        "status": status,
+                        "created": now - timedelta(days=45),
+                    },
+                )
         routes = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "RouteCode" FROM "DeliveryRoutes"')).fetchall()}
 
         # 3. Seed 8 Customers (all using sanjay.adm037@gmail.com for live Gmail Smart Link demo)
@@ -232,6 +259,80 @@ def seed_demo_database():
             ("NLX-063011", "In Transit", timedelta(hours=4, minutes=45), None,
              "West Pacific Automated Logistics Depot · R-718", "400 Broad St, Seattle, WA 98109",
              3.1, 28.0, 28.0, "Stable", customers["Carlos Mendez"], hubs["WP-DEPOT"], routes["R-718"], timedelta(hours=-5)),
+
+            # --- Full Corridor Stops for Driver Console & Route Simulator (R-042, R-018, R-031, R-009) ---
+            ("NLX-084601", "Out for delivery", timedelta(minutes=18), None,
+             "North Regional Hub - Terminal 4 · R-042", "420 NW 11th Ave, Portland, OR 97209",
+             2.6, 22.0, 22.0, "Stable", customers["Sarah Jenkins"], hubs["TERM-4"], routes["R-042"], timedelta(hours=-2)),
+            ("NLX-084602", "In Transit", timedelta(minutes=30), None,
+             "North Regional Hub - Terminal 4 · R-042", "1205 NW Glisan St, Portland, OR 97209",
+             3.1, 34.0, 34.0, "Stable", customers["Elena Rostova"], hubs["TERM-4"], routes["R-042"], timedelta(hours=-2)),
+            ("NLX-084603", "Delivered", timedelta(minutes=-35), timedelta(minutes=-38),
+             "North Regional Hub - Terminal 4 · R-042", "818 NW Flanders St, Portland, OR 97209",
+             1.9, 12.0, 25.0, "Stable", customers["Chloe Simmons"], hubs["TERM-4"], routes["R-042"], timedelta(hours=-4)),
+            ("NLX-084611", "Out for delivery", timedelta(minutes=44), None,
+             "North Regional Hub - Terminal 4 · R-042", "2214 NW Everett St, Portland, OR 97210",
+             3.3, 31.0, 31.0, "Stable", customers["David Chen"], hubs["TERM-4"], routes["R-042"], timedelta(hours=-2)),
+            ("NLX-084612", "Out for delivery", timedelta(minutes=56), None,
+             "North Regional Hub - Terminal 4 · R-042", "1604 SW Alder St, Portland, OR 97205",
+             2.4, 27.0, 27.0, "Stable", customers["Marcus Vance"], hubs["TERM-4"], routes["R-042"], timedelta(hours=-2)),
+
+            ("NLX-084621", "Out for delivery", timedelta(minutes=12), None,
+             "North Regional Hub - Terminal 4 · R-018", "3100 NW Front Ave, Portland, OR 97210",
+             5.2, 24.0, 24.0, "Stable", customers["David Chen"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084622", "Out for delivery", timedelta(minutes=22), None,
+             "North Regional Hub - Terminal 4 · R-018", "2410 NW 26th Ave, Portland, OR 97210",
+             3.7, 29.0, 29.0, "Stable", customers["Sarah Jenkins"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084604", "Out for delivery", timedelta(minutes=30), None,
+             "North Regional Hub - Terminal 4 · R-018", "2214 NW Nicolai St, Portland, OR 97210",
+             4.4, 54.0, 54.0, "Moderate", customers["David Chen"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084623", "Out for delivery", timedelta(minutes=38), None,
+             "North Regional Hub - Terminal 4 · R-018", "1850 NW Nicolai St, Portland, OR 97209",
+             2.9, 33.0, 33.0, "Stable", customers["Elena Rostova"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084624", "In Transit", timedelta(minutes=56), None,
+             "North Regional Hub - Terminal 4 · R-018", "1420 NW 17th Ave, Portland, OR 97209",
+             3.1, 28.0, 28.0, "Stable", customers["Marcus Vance"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084625", "In Transit", timedelta(minutes=68), None,
+             "North Regional Hub - Terminal 4 · R-018", "890 NW 13th Ave, Portland, OR 97209",
+             1.6, 21.0, 21.0, "Stable", customers["Chloe Simmons"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084626", "In Transit", timedelta(minutes=82), None,
+             "North Regional Hub - Terminal 4 · R-018", "450 NW 9th Ave, Portland, OR 97209",
+             2.3, 18.0, 18.0, "Stable", customers["Sarah Jenkins"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+            ("NLX-084627", "In Transit", timedelta(minutes=96), None,
+             "North Regional Hub - Terminal 4 · R-018", "120 NW Broadway, Portland, OR 97209",
+             4.8, 36.0, 36.0, "Stable", customers["David Chen"], hubs["TERM-4"], routes["R-018"], timedelta(hours=-3)),
+
+            ("NLX-084631", "Out for delivery", timedelta(minutes=20), None,
+             "North Regional Hub - Terminal 4 · R-031", "110 SE Water Ave, Portland, OR 97214",
+             6.1, 25.0, 25.0, "Stable", customers["Elena Rostova"], hubs["TERM-4"], routes["R-031"], timedelta(hours=-3)),
+            ("NLX-084632", "Out for delivery", timedelta(minutes=34), None,
+             "North Regional Hub - Terminal 4 · R-031", "425 SE MLK Jr Blvd, Portland, OR 97214",
+             3.2, 29.0, 29.0, "Stable", customers["Marcus Vance"], hubs["TERM-4"], routes["R-031"], timedelta(hours=-3)),
+            ("NLX-084633", "In Transit", timedelta(minutes=48), None,
+             "North Regional Hub - Terminal 4 · R-031", "720 SE Grand Ave, Portland, OR 97214",
+             2.5, 22.0, 22.0, "Stable", customers["Sarah Jenkins"], hubs["TERM-4"], routes["R-031"], timedelta(hours=-3)),
+            ("NLX-084634", "In Transit", timedelta(minutes=86), None,
+             "North Regional Hub - Terminal 4 · R-031", "1402 SE Morrison St, Portland, OR 97214",
+             4.0, 31.0, 31.0, "Stable", customers["Chloe Simmons"], hubs["TERM-4"], routes["R-031"], timedelta(hours=-3)),
+            ("NLX-084635", "In Transit", timedelta(minutes=98), None,
+             "North Regional Hub - Terminal 4 · R-031", "1820 SE Hawthorne Blvd, Portland, OR 97214",
+             2.8, 19.0, 19.0, "Stable", customers["David Chen"], hubs["TERM-4"], routes["R-031"], timedelta(hours=-3)),
+
+            ("NLX-084641", "Out for delivery", timedelta(minutes=16), None,
+             "North Regional Hub - Terminal 4 · R-009", "800 NE Oregon St, Portland, OR 97232",
+             2.9, 21.0, 21.0, "Stable", customers["Marcus Vance"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
+            ("NLX-084642", "Out for delivery", timedelta(minutes=28), None,
+             "North Regional Hub - Terminal 4 · R-009", "1220 NE Multnomah St, Portland, OR 97232",
+             3.4, 26.0, 26.0, "Stable", customers["Chloe Simmons"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
+            ("NLX-084643", "Out for delivery", timedelta(minutes=40), None,
+             "North Regional Hub - Terminal 4 · R-009", "1605 NE Weidler St, Portland, OR 97232",
+             1.9, 30.0, 30.0, "Stable", customers["Sarah Jenkins"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
+            ("NLX-084644", "In Transit", timedelta(minutes=75), None,
+             "North Regional Hub - Terminal 4 · R-009", "2910 NE Sandy Blvd, Portland, OR 97232",
+             4.2, 33.0, 33.0, "Stable", customers["David Chen"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
+            ("NLX-084645", "In Transit", timedelta(minutes=90), None,
+             "North Regional Hub - Terminal 4 · R-009", "3405 NE Fremont St, Portland, OR 97212",
+             2.7, 22.0, 22.0, "Stable", customers["Elena Rostova"], hubs["TERM-4"], routes["R-009"], timedelta(hours=-3)),
         ]
 
         for (
@@ -336,6 +437,47 @@ def seed_demo_database():
                     "resolved": resolved_at,
                 },
             )
+
+        # 6. Seed Driver Assignment Changes (if DriverAssignmentChanges table exists)
+        try:
+            changes_data = [
+                ("PreAlertShift", "Delivery Window Shifted +45m — NLX-084291",
+                 "Inbound feeder truck delayed at Sortation Bay 7. Stop delivery window shifted +45m.",
+                 "Bay 7 · Original 10:39 window", "Standby Bay · Shifted +45m",
+                 "Critical", "Hub Telematics", False, None, now - timedelta(minutes=14),
+                 driver_user_map.get("m. vance"), routes["R-042"], shipments["NLX-084291"]),
+                ("SmartLinkUpdate", "Customer Gate Access PIN Added — NLX-084602",
+                 "Consignee submitted Smart Link entry instructions: Gate/Access Code #4829.",
+                 "No gate code on manifest", "Gate/Access Code: #4829",
+                 "High", "Customer Smart Link", False, None, now - timedelta(minutes=6),
+                 driver_user_map.get("m. vance"), routes["R-042"], shipments["NLX-084602"]),
+                ("SmartLinkSent", "Gate Lock Alert — NLX-084176",
+                 "Smart Link ready for 620 NW Everett St. Watch for incoming Gate PIN or Locker redirect.",
+                 "620 NW Everett St (Locked Gate)", "Awaiting Smart Link confirmation",
+                 "Critical", "Exception Queue", False, None, now - timedelta(minutes=9),
+                 driver_user_map.get("k. torres"), routes["R-018"], shipments["NLX-084176"]),
+                ("BayReassign", "Staged at Standby Bay — NLX-083958",
+                 "Load moved from congested sortation lane to Standby Bay on Route R-031.",
+                 "Sortation Lane B", "Standby Bay · R-031",
+                 "High", "Hub Telematics", False, None, now - timedelta(minutes=18),
+                 driver_user_map.get("j. sterling"), routes["R-031"], shipments["NLX-083958"]),
+            ]
+            for c_type, title, summary, prev_v, new_v, sev, src, ack, ack_at, created_at, drv_id, r_id, s_id in changes_data:
+                conn.execute(
+                    sql(
+                        'INSERT INTO "DriverAssignmentChanges" '
+                        '("ChangeType", "Title", "Summary", "PreviousValue", "NewValue", "Severity", "Source", '
+                        '"IsAcknowledged", "AcknowledgedAt", "CreatedAt", "DriverUserId", "RouteId", "ShipmentId") '
+                        "VALUES (:ct, :title, :summary, :pv, :nv, :sev, :src, :ack, :ack_at, :created, :drv, :rid, :sid)"
+                    ),
+                    {
+                        "ct": c_type, "title": title, "summary": summary, "pv": prev_v, "nv": new_v,
+                        "sev": sev, "src": src, "ack": ack, "ack_at": ack_at, "created": created_at,
+                        "drv": drv_id, "rid": r_id, "sid": s_id,
+                    },
+                )
+        except Exception:
+            pass
 
         counts = {
             tbl: conn.execute(sql(f'SELECT COUNT(*) FROM "{tbl}"')).scalar()

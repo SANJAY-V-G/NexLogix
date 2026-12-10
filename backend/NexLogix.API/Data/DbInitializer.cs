@@ -248,6 +248,10 @@ public static class DbInitializer
             var s3 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-083958");
             var s4 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-084305");
             var s5 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-073104");
+            var sDel1 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-084510");
+            var sDel2 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-091740");
+            var sDel3 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-073680");
+            var sDel4 = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingNumber == "NLX-063195");
 
             var exceptionsToAdd = new List<DeliveryException>();
 
@@ -265,6 +269,18 @@ public static class DbInitializer
 
             if (s5 != null)
                 exceptionsToAdd.Add(new DeliveryException { ShipmentId = s5.Id, ExceptionType = "Severe Weather", Description = "Winter snow stoppage on I-87 inbound arterial. Sorting line delayed by 55m.", Status = "Open", ReportedAt = DateTime.UtcNow.AddMinutes(-50) });
+
+            if (sDel1 != null)
+                exceptionsToAdd.Add(new DeliveryException { ShipmentId = sDel1.Id, ExceptionType = "Gate Lock", Description = "Security keypad missing | [Resolved via Smart Locker Redirect]: Redirected to Central Station 24/7 Locker.", Status = "Resolved", ReportedAt = DateTime.UtcNow.AddDays(-2), ResolvedAt = DateTime.UtcNow.AddDays(-2).AddMinutes(14) });
+
+            if (sDel2 != null)
+                exceptionsToAdd.Add(new DeliveryException { ShipmentId = sDel2.Id, ExceptionType = "Customer Away", Description = "Signature required | [Resolved via Customer Self-Service Link]: Authorized digital safe-drop waiver.", Status = "Resolved", ReportedAt = DateTime.UtcNow.AddDays(-4), ResolvedAt = DateTime.UtcNow.AddDays(-4).AddMinutes(19) });
+
+            if (sDel3 != null)
+                exceptionsToAdd.Add(new DeliveryException { ShipmentId = sDel3.Id, ExceptionType = "Severe Weather", Description = "Snow corridor hold | [Resolved via Smart Locker Redirect]: Held at Metro Hub 24/7 Locker #312.", Status = "Resolved", ReportedAt = DateTime.UtcNow.AddDays(-6), ResolvedAt = DateTime.UtcNow.AddDays(-6).AddMinutes(22) });
+
+            if (sDel4 != null)
+                exceptionsToAdd.Add(new DeliveryException { ShipmentId = sDel4.Id, ExceptionType = "Hub Delay", Description = "Belt backlog | [Resolved via Dynamic Time-Window Shift]: Evening window confirmed by consignee.", Status = "Resolved", ReportedAt = DateTime.UtcNow.AddDays(-8), ResolvedAt = DateTime.UtcNow.AddDays(-8).AddMinutes(16) });
 
             if (exceptionsToAdd.Count > 0)
             {
@@ -354,15 +370,24 @@ public static class DbInitializer
         var r018 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-018");
         var r031 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-031");
         var r009 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-009");
+        var r026 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-026");
+        var r204 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-204");
+        var r212 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-212");
+        var r512 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-512");
+        var r710 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-710");
+        var r718 = await db.Routes.Include(r => r.Hub).FirstOrDefaultAsync(r => r.RouteCode == "R-718");
         var vance = await db.Users.FirstOrDefaultAsync(u => u.Email == "m.vance@nexlogix.io");
         var torres = await db.Users.FirstOrDefaultAsync(u => u.Email == "k.torres@nexlogix.io");
 
-        // Ensure R-042, R-018, R-031, and R-009 all have full corridor stops visible in the Driver Console
+        // Ensure all routes have realistic stops visible in the Driver Console
         var c1 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Sarah Jenkins") ?? await db.Customers.FirstOrDefaultAsync();
         var c2 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "David Chen") ?? c1;
         var c3 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Elena Rostova") ?? c1;
         var c4 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Marcus Vance") ?? c1;
         var c5 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Chloe Simmons") ?? c1;
+        var c6 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Brandon Lee") ?? c1;
+        var c7 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Sophia Patel") ?? c1;
+        var c8 = await db.Customers.FirstOrDefaultAsync(c => c.Name == "Carlos Mendez") ?? c1;
 
         if (c1 != null)
         {
@@ -423,6 +448,40 @@ public static class DbInitializer
                     new Shipment { TrackingNumber = "NLX-084646", Status = "In Transit", ScheduledDelivery = DateTime.UtcNow.AddMinutes(105), OriginAddress = "North Regional Hub - Terminal 4 · R-009", DestinationAddress = "4210 NE Prescott St, Portland, OR 97218", WeightKg = 3.8, RiskScore = 28.0, RiskLevel = "Stable", CustomerId = c4.Id, HubId = r009.HubId, RouteId = r009.Id },
                     new Shipment { TrackingNumber = "NLX-084647", Status = "In Transit", ScheduledDelivery = DateTime.UtcNow.AddMinutes(120), OriginAddress = "North Regional Hub - Terminal 4 · R-009", DestinationAddress = "5100 NE Airport Way, Portland, OR 97218", WeightKg = 5.4, RiskScore = 35.0, RiskLevel = "Stable", CustomerId = c5.Id, HubId = r009.HubId, RouteId = r009.Id }
                 });
+            }
+
+            if (r026 != null)
+            {
+                extraStops.AddRange(new[]
+                {
+                    new Shipment { TrackingNumber = "NLX-084651", Status = "Out for delivery", ScheduledDelivery = DateTime.UtcNow.AddMinutes(25), OriginAddress = "North Regional Hub - Terminal 4 · R-026", DestinationAddress = "1920 NW Couch St, Portland, OR 97209", WeightKg = 2.4, RiskScore = 26.0, RiskLevel = "Stable", CustomerId = c5!.Id, HubId = r026.HubId, RouteId = r026.Id },
+                    new Shipment { TrackingNumber = "NLX-084652", Status = "In Transit", ScheduledDelivery = DateTime.UtcNow.AddMinutes(55), OriginAddress = "North Regional Hub - Terminal 4 · R-026", DestinationAddress = "735 SW St Clair Ave, Portland, OR 97205", WeightKg = 3.6, RiskScore = 32.0, RiskLevel = "Stable", CustomerId = c1.Id, HubId = r026.HubId, RouteId = r026.Id }
+                });
+            }
+
+            if (r204 != null)
+            {
+                extraStops.Add(new Shipment { TrackingNumber = "NLX-091801", Status = "Out for delivery", ScheduledDelivery = DateTime.UtcNow.AddMinutes(45), OriginAddress = "South Gateway Terminal 2 · R-204", DestinationAddress = "555 California St, San Francisco, CA 94104", WeightKg = 4.1, RiskScore = 29.0, RiskLevel = "Stable", CustomerId = c6!.Id, HubId = r204.HubId, RouteId = r204.Id });
+            }
+
+            if (r212 != null)
+            {
+                extraStops.Add(new Shipment { TrackingNumber = "NLX-091802", Status = "In Transit", ScheduledDelivery = DateTime.UtcNow.AddMinutes(65), OriginAddress = "South Gateway Terminal 2 · R-212", DestinationAddress = "2100 Chestnut St, San Francisco, CA 94123", WeightKg = 2.7, RiskScore = 21.0, RiskLevel = "Stable", CustomerId = c6!.Id, HubId = r212.HubId, RouteId = r212.Id });
+            }
+
+            if (r512 != null)
+            {
+                extraStops.Add(new Shipment { TrackingNumber = "NLX-073801", Status = "Out for delivery", ScheduledDelivery = DateTime.UtcNow.AddMinutes(50), OriginAddress = "East Coast Sortation Facility - Hub A · R-512", DestinationAddress = "210 Park Ave, New York, NY 10169", WeightKg = 4.5, RiskScore = 31.0, RiskLevel = "Stable", CustomerId = c7!.Id, HubId = r512.HubId, RouteId = r512.Id });
+            }
+
+            if (r710 != null)
+            {
+                extraStops.Add(new Shipment { TrackingNumber = "NLX-063301", Status = "Out for delivery", ScheduledDelivery = DateTime.UtcNow.AddMinutes(40), OriginAddress = "West Pacific Automated Logistics Depot · R-710", DestinationAddress = "1501 Western Ave, Seattle, WA 98101", WeightKg = 3.3, RiskScore = 25.0, RiskLevel = "Stable", CustomerId = c8!.Id, HubId = r710.HubId, RouteId = r710.Id });
+            }
+
+            if (r718 != null)
+            {
+                extraStops.Add(new Shipment { TrackingNumber = "NLX-063302", Status = "In Transit", ScheduledDelivery = DateTime.UtcNow.AddMinutes(70), OriginAddress = "West Pacific Automated Logistics Depot · R-718", DestinationAddress = "600 Pine St, Seattle, WA 98101", WeightKg = 2.2, RiskScore = 19.0, RiskLevel = "Stable", CustomerId = c8!.Id, HubId = r718.HubId, RouteId = r718.Id });
             }
 
             var addedAny = false;
