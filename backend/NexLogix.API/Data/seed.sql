@@ -125,14 +125,14 @@ SET @r718 = (SELECT Id FROM DeliveryRoutes WHERE RouteCode = 'R-718' LIMIT 1);
 -- 6. Seed Customers
 INSERT INTO Customers (Name, Email, Phone, Address, CreatedAt)
 VALUES
-('Sarah Jenkins', 'sanjay.adm037@gmail.com', '+1 (503) 555-0142', '1842 Oak Street, Portland, OR 97205', NOW()),
-('David Chen', 'sanjay.adm037@gmail.com', '+1 (503) 555-0189', '620 NW Everett St, Portland, OR 97209', NOW()),
-('Elena Rostova', 'sanjay.adm037@gmail.com', '+1 (503) 555-0219', '915 SE Belmont St, Portland, OR 97214', NOW()),
-('Marcus Vance', 'sanjay.adm037@gmail.com', '+1 (503) 555-0322', '247 NE Broadway, Portland, OR 97232', NOW()),
-('Chloe Simmons', 'sanjay.adm037@gmail.com', '+1 (503) 555-0455', '1030 SW Jefferson St, Portland, OR 97201', NOW()),
-('Brandon Lee', 'sanjay.adm037@gmail.com', '+1 (415) 555-0199', '742 Market St, San Francisco, CA 94102', NOW()),
-('Sophia Patel', 'sanjay.adm037@gmail.com', '+1 (212) 555-0188', '350 5th Ave, New York, NY 10118', NOW()),
-('Carlos Mendez', 'sanjay.adm037@gmail.com', '+1 (206) 555-0177', '1200 4th Ave, Seattle, WA 98101', NOW())
+('Sarah Jenkins', 'nexlogix486@gmail.com', '+1 (503) 555-0142', '1842 Oak Street, Portland, OR 97205', NOW()),
+('David Chen', 'nexlogix486@gmail.com', '+1 (503) 555-0189', '620 NW Everett St, Portland, OR 97209', NOW()),
+('Elena Rostova', 'nexlogix486@gmail.com', '+1 (503) 555-0219', '915 SE Belmont St, Portland, OR 97214', NOW()),
+('Marcus Vance', 'nexlogix486@gmail.com', '+1 (503) 555-0322', '247 NE Broadway, Portland, OR 97232', NOW()),
+('Chloe Simmons', 'nexlogix486@gmail.com', '+1 (503) 555-0455', '1030 SW Jefferson St, Portland, OR 97201', NOW()),
+('Brandon Lee', 'nexlogix486@gmail.com', '+1 (415) 555-0199', '742 Market St, San Francisco, CA 94102', NOW()),
+('Sophia Patel', 'nexlogix486@gmail.com', '+1 (212) 555-0188', '350 5th Ave, New York, NY 10118', NOW()),
+('Carlos Mendez', 'nexlogix486@gmail.com', '+1 (206) 555-0177', '1200 4th Ave, Seattle, WA 98101', NOW())
 ON DUPLICATE KEY UPDATE Name = VALUES(Name);
 
 SET @c1 = (SELECT Id FROM Customers WHERE Name = 'Sarah Jenkins' LIMIT 1);

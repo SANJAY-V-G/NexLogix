@@ -106,10 +106,10 @@ builder.Services.AddHttpClient("MLService", client =>
     client.BaseAddress = new Uri(mlBase);
 });
 
-// HttpClient for Brevo transactional email API (HTTPS port 443)
-builder.Services.AddHttpClient("Brevo", client =>
+// HttpClient for Resend transactional email API (HTTPS port 443)
+builder.Services.AddHttpClient("Resend", client =>
 {
-    client.BaseAddress = new Uri("https://api.brevo.com/");
+    client.BaseAddress = new Uri("https://api.resend.com/");
     client.Timeout = TimeSpan.FromSeconds(15);
 });
 

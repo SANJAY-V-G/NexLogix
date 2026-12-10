@@ -141,18 +141,32 @@ public static class DbInitializer
         {
             var customers = new List<Customer>
             {
-                new() { Name = "Sarah Jenkins",  Email = "sanjay.adm037@gmail.com", Phone = "+1 (503) 555-0142", Address = "1842 Oak Street, Portland, OR 97205" },
-                new() { Name = "David Chen",     Email = "sanjay.adm037@gmail.com", Phone = "+1 (503) 555-0189", Address = "620 NW Everett St, Portland, OR 97209" },
-                new() { Name = "Elena Rostova",  Email = "sanjay.adm037@gmail.com", Phone = "+1 (503) 555-0219", Address = "915 SE Belmont St, Portland, OR 97214" },
-                new() { Name = "Marcus Vance",   Email = "sanjay.adm037@gmail.com", Phone = "+1 (503) 555-0322", Address = "247 NE Broadway, Portland, OR 97232" },
-                new() { Name = "Chloe Simmons",  Email = "sanjay.adm037@gmail.com", Phone = "+1 (503) 555-0455", Address = "1030 SW Jefferson St, Portland, OR 97201" },
-                new() { Name = "Brandon Lee",    Email = "sanjay.adm037@gmail.com", Phone = "+1 (415) 555-0199", Address = "742 Market St, San Francisco, CA 94102" },
-                new() { Name = "Sophia Patel",   Email = "sanjay.adm037@gmail.com", Phone = "+1 (212) 555-0188", Address = "350 5th Ave, New York, NY 10118" },
-                new() { Name = "Carlos Mendez",  Email = "sanjay.adm037@gmail.com", Phone = "+1 (206) 555-0177", Address = "1200 4th Ave, Seattle, WA 98101" }
+                new() { Name = "Sarah Jenkins",  Email = "nexlogix486@gmail.com", Phone = "+1 (503) 555-0142", Address = "1842 Oak Street, Portland, OR 97205" },
+                new() { Name = "David Chen",     Email = "nexlogix486@gmail.com", Phone = "+1 (503) 555-0189", Address = "620 NW Everett St, Portland, OR 97209" },
+                new() { Name = "Elena Rostova",  Email = "nexlogix486@gmail.com", Phone = "+1 (503) 555-0219", Address = "915 SE Belmont St, Portland, OR 97214" },
+                new() { Name = "Marcus Vance",   Email = "nexlogix486@gmail.com", Phone = "+1 (503) 555-0322", Address = "247 NE Broadway, Portland, OR 97232" },
+                new() { Name = "Chloe Simmons",  Email = "nexlogix486@gmail.com", Phone = "+1 (503) 555-0455", Address = "1030 SW Jefferson St, Portland, OR 97201" },
+                new() { Name = "Brandon Lee",    Email = "nexlogix486@gmail.com", Phone = "+1 (415) 555-0199", Address = "742 Market St, San Francisco, CA 94102" },
+                new() { Name = "Sophia Patel",   Email = "nexlogix486@gmail.com", Phone = "+1 (212) 555-0188", Address = "350 5th Ave, New York, NY 10118" },
+                new() { Name = "Carlos Mendez",  Email = "nexlogix486@gmail.com", Phone = "+1 (206) 555-0177", Address = "1200 4th Ave, Seattle, WA 98101" }
             };
 
             await db.Customers.AddRangeAsync(customers);
             await db.SaveChangesAsync();
+        }
+        else
+        {
+            var oldDemoCustomers = await db.Customers
+                .Where(c => c.Email == "sanjay.adm037@gmail.com")
+                .ToListAsync();
+            if (oldDemoCustomers.Count > 0)
+            {
+                foreach (var customer in oldDemoCustomers)
+                {
+                    customer.Email = "nexlogix486@gmail.com";
+                }
+                await db.SaveChangesAsync();
+            }
         }
 
         // 5. Seed Shipments with explicit HubId and RouteId foreign keys

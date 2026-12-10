@@ -3,7 +3,7 @@ seed_demo.py — NexLogix Manager Showcase Demo Data Reset & Seed Script
 
 Clears existing operational tables (DeliveryExceptions, Shipments, DeliveryRoutes,
 Hubs, Customers) while preserving Users so your login remains intact, uploads a clean
-showcase dataset across all 4 hubs (with sanjay.adm037@gmail.com on all customers
+showcase dataset across all 4 hubs (with nexlogix486@gmail.com on all customers
 for live Gmail Smart Link testing), and retrains risk_model.pkl.
 
 Usage:
@@ -27,7 +27,7 @@ from app.db import DEFAULT_DB_URL, normalize_database_url  # noqa: E402
 from training.train_model import train  # noqa: E402
 
 DATABASE_URL = normalize_database_url(os.getenv("DATABASE_URL", DEFAULT_DB_URL))
-DEMO_EMAIL = "sanjay.adm037@gmail.com"
+DEMO_EMAIL = "nexlogix486@gmail.com"
 
 
 def seed_demo_database():
@@ -132,7 +132,7 @@ def seed_demo_database():
                 )
         routes = {r[1]: r[0] for r in conn.execute(sql('SELECT "Id", "RouteCode" FROM "DeliveryRoutes"')).fetchall()}
 
-        # 3. Seed 8 Customers (all using sanjay.adm037@gmail.com for live Gmail Smart Link demo)
+        # 3. Seed 8 Customers (all using nexlogix486@gmail.com for live Resend Smart Link demo)
         customers_data = [
             ("Sarah Jenkins", DEMO_EMAIL, "+1 (503) 555-0142", "1842 Oak Street, Portland, OR 97205"),
             ("David Chen", DEMO_EMAIL, "+1 (503) 555-0189", "620 NW Everett St, Portland, OR 97209"),

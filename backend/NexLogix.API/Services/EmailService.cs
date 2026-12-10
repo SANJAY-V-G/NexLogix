@@ -31,14 +31,14 @@ public class EmailService : IEmailService
         var htmlBody = BuildSmartLinkHtml(
             recipientEmail, recipientName, trackingNumber, exceptionType, description, smartLinkUrl);
 
-        // Prefer Brevo HTTPS API (works on Render free tier where outbound SMTP ports are blocked)
-        var brevoApiKey = _config["Email:BrevoApiKey"];
-        if (!string.IsNullOrWhiteSpace(brevoApiKey) &&
-            !brevoApiKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
+        // Prefer Resend HTTPS API (works on Render free tier where outbound SMTP ports are blocked)
+        var resendApiKey = _config["Email:ResendApiKey"];
+        if (!string.IsNullOrWhiteSpace(resendApiKey) &&
+            !resendApiKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogInformation("Mail sending started via Brevo API to {Email} for shipment {Tracking}.", recipientEmail, trackingNumber);
-            return await SendViaBrevoAsync(
-                brevoApiKey, senderEmail, senderName, recipientEmail, recipientName, subject, htmlBody, trackingNumber);
+            _logger.LogInformation("Mail sending started via Resend API to {Email} for shipment {Tracking}.", recipientEmail, trackingNumber);
+            return await SendViaResendAsync(
+                resendApiKey, senderEmail, senderName, recipientEmail, subject, htmlBody, trackingNumber);
         }
 
         var smtpHost = _config["Email:SmtpHost"] ?? "smtp.gmail.com";
@@ -92,44 +92,43 @@ public class EmailService : IEmailService
         }
     }
 
-    private async Task<bool> SendViaBrevoAsync(
+    private async Task<bool> SendViaResendAsync(
         string apiKey,
         string senderEmail,
         string senderName,
         string recipientEmail,
-        string recipientName,
         string subject,
         string htmlBody,
         string trackingNumber)
     {
         try
         {
-            var client = _httpFactory.CreateClient("Brevo");
-            using var request = new HttpRequestMessage(HttpMethod.Post, "v3/smtp/email");
-            request.Headers.Add("api-key", apiKey);
-            request.Headers.Add("accept", "application/json");
+            var client = _httpFactory.CreateClient("Resend");
+            using var request = new HttpRequestMessage(HttpMethod.Post, "emails");
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+            request.Headers.Add("Accept", "application/json");
             request.Content = JsonContent.Create(new
             {
-                sender = new { name = senderName, email = senderEmail },
-                to = new[] { new { name = recipientName, email = recipientEmail } },
+                from = string.IsNullOrWhiteSpace(senderName) ? senderEmail : $"{senderName} <{senderEmail}>",
+                to = new[] { recipientEmail },
                 subject,
-                htmlContent = htmlBody
+                html = htmlBody
             });
 
             var response = await client.SendAsync(request);
             if (!response.IsSuccessStatusCode)
             {
                 var errorBody = await response.Content.ReadAsStringAsync();
-                _logger.LogError("Brevo API failed ({StatusCode}) for {Email}: {Body}", (int)response.StatusCode, recipientEmail, errorBody);
-                throw new HttpRequestException($"Brevo API returned {(int)response.StatusCode}: {errorBody}");
+                _logger.LogError("Resend API failed ({StatusCode}) for {Email}: {Body}", (int)response.StatusCode, recipientEmail, errorBody);
+                throw new HttpRequestException($"Resend API returned {(int)response.StatusCode}: {errorBody}");
             }
 
-            _logger.LogInformation("Brevo API email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
+            _logger.LogInformation("Resend API email successfully dispatched to {Email} for shipment {Tracking}", recipientEmail, trackingNumber);
             return true;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to send Brevo API email to {Email}", recipientEmail);
+            _logger.LogError(ex, "Failed to send Resend API email to {Email}", recipientEmail);
             throw;
         }
     }
