@@ -4,7 +4,6 @@ import {
   UserPlus,
   Search,
   GitBranch,
-  Send,
   Pencil,
   Trash2,
   X,
@@ -14,7 +13,6 @@ import {
   CheckCircle2,
   Phone,
   Mail,
-  Plus,
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -24,8 +22,7 @@ import {
   updateAdminDriver,
   deleteAdminDriver,
   assignRouteToDriver,
-  unassignRouteFromDriver,
-  dispatchChangeToDriver
+  unassignRouteFromDriver
 } from '../../services/adminDriverService';
 
 function notifyDriverTabs(type, detail = {}) {
@@ -67,16 +64,6 @@ export default function DriverManagementView({ onTriggerToast, initialSearchQuer
   const [assignModalDriver, setAssignModalDriver] = useState(null);
   const [assignRouteId, setAssignRouteId] = useState('');
   const [isAssigningRoute, setIsAssigningRoute] = useState(false);
-
-  // Push Change modal state
-  const [changeModalDriver, setChangeModalDriver] = useState(null);
-  const [changeRouteId, setChangeRouteId] = useState('');
-  const [changeSeverity, setChangeSeverity] = useState('High');
-  const [changeTitle, setChangeTitle] = useState('');
-  const [changeSummary, setChangeSummary] = useState('');
-  const [changePrevVal, setChangePrevVal] = useState('');
-  const [changeNewVal, setChangeNewVal] = useState('');
-  const [isSendingChange, setIsSendingChange] = useState(false);
 
   const [busyDriverId, setBusyDriverId] = useState(null);
 
@@ -227,40 +214,6 @@ export default function DriverManagementView({ onTriggerToast, initialSearchQuer
       onTriggerToast?.(err.message || 'Failed to assign route.');
     } finally {
       setIsAssigningRoute(false);
-    }
-  };
-
-  const handleOpenChangeModal = (driver) => {
-    setChangeModalDriver(driver);
-    setChangeRouteId(driver.routes?.[0]?.id ? String(driver.routes[0].id) : '');
-    setChangeSeverity('High');
-    setChangeTitle('');
-    setChangeSummary('');
-    setChangePrevVal('');
-    setChangeNewVal('');
-  };
-
-  const handleSendChange = async (e) => {
-    e.preventDefault();
-    if (!changeModalDriver) return;
-    setIsSendingChange(true);
-    try {
-      const res = await dispatchChangeToDriver(token, changeModalDriver.id, {
-        title: changeTitle,
-        summary: changeSummary,
-        severity: changeSeverity,
-        routeId: changeRouteId ? Number(changeRouteId) : null,
-        previousValue: changePrevVal || null,
-        newValue: changeNewVal || null
-      });
-      onTriggerToast?.(res.message || 'Route change sent to driver.');
-      notifyDriverTabs('ADMIN_CHANGE_DISPATCHED', { driverId: changeModalDriver.id });
-      setChangeModalDriver(null);
-      await loadDrivers({ silent: true });
-    } catch (err) {
-      onTriggerToast?.(err.message || 'Failed to send route change.');
-    } finally {
-      setIsSendingChange(false);
     }
   };
 
@@ -475,15 +428,6 @@ export default function DriverManagementView({ onTriggerToast, initialSearchQuer
                             >
                               <GitBranch className="w-3.5 h-3.5 text-[#FFB500]" />
                               <span>Assign Route</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => handleOpenChangeModal(driver)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FFB500]/15 hover:bg-[#FFB500]/25 border border-[#FFB500]/40 text-xs font-bold text-[#FFB500] cursor-pointer"
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Push Change</span>
                             </button>
 
                             <button
@@ -749,148 +693,6 @@ export default function DriverManagementView({ onTriggerToast, initialSearchQuer
                 >
                   {isAssigningRoute && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Assign & Notify Driver</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Push Custom Change Modal */}
-      {changeModalDriver && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setChangeModalDriver(null)}
-        >
-          <div
-            className="w-full max-w-lg rounded-3xl border border-[#4A281E] bg-[#1F0E0A] p-6 shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#FFB500]">
-                  Push Dispatch Change
-                </p>
-                <h3 className="text-lg font-black text-white">
-                  Notify {changeModalDriver.fullName}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setChangeModalDriver(null)}
-                className="p-1.5 rounded-lg text-amber-200/60 hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSendChange} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                    Target Route
-                  </label>
-                  <select
-                    value={changeRouteId}
-                    onChange={(e) => setChangeRouteId(e.target.value)}
-                    className="w-full bg-[#120704] border border-[#4A281E] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFB500]"
-                  >
-                    <option value="">All / General Shift</option>
-                    {changeModalDriver.routes.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.routeCode} · {r.hubName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                    Severity
-                  </label>
-                  <select
-                    value={changeSeverity}
-                    onChange={(e) => setChangeSeverity(e.target.value)}
-                    className="w-full bg-[#120704] border border-[#4A281E] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFB500]"
-                  >
-                    <option value="Critical">Critical</option>
-                    <option value="High">High</option>
-                    <option value="Info">Info</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                  Change Title
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={changeTitle}
-                  onChange={(e) => setChangeTitle(e.target.value)}
-                  placeholder="e.g. Skip NW Everett Bridge — Detour via Glisan St"
-                  className="w-full bg-[#120704] border border-[#4A281E] rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#FFB500]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                  Instructions for Driver
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  value={changeSummary}
-                  onChange={(e) => setChangeSummary(e.target.value)}
-                  placeholder="Explain the updated stop sequence, gate code, or bay change..."
-                  className="w-full bg-[#120704] border border-[#4A281E] rounded-xl p-3 text-xs text-white focus:outline-none focus:border-[#FFB500]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                    Previous (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={changePrevVal}
-                    onChange={(e) => setChangePrevVal(e.target.value)}
-                    placeholder="e.g. Stop 04 at 10:39"
-                    className="w-full bg-[#120704] border border-[#4A281E] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFB500]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-amber-200 mb-1">
-                    Updated (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={changeNewVal}
-                    onChange={(e) => setChangeNewVal(e.target.value)}
-                    placeholder="e.g. Stop 06 at 11:15"
-                    className="w-full bg-[#120704] border border-[#4A281E] rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FFB500]"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setChangeModalDriver(null)}
-                  className="px-4 py-2 rounded-xl border border-[#4A281E] text-xs font-bold text-amber-200/75 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSendingChange}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#351C15] text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  {isSendingChange && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Push to Driver Console</span>
                 </button>
               </div>
             </form>

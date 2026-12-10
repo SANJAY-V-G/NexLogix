@@ -11,7 +11,6 @@ import {
   MapPin,
   Truck,
   Sparkles,
-  MessageSquare,
   AlertCircle,
   RefreshCw,
   Check,
@@ -19,7 +18,6 @@ import {
   SlidersHorizontal,
   ChevronRight,
   Maximize2,
-  Smartphone,
   KeyRound,
   Package,
   Calendar,
@@ -32,7 +30,6 @@ import {
   resolveException,
   reassignException,
   sendExceptionEmail,
-  notifyExceptionSmartLink,
   getDeliveryRiskPrediction,
   getHubs
 } from '../../services/shipmentService';
@@ -123,7 +120,6 @@ export default function ExceptionQueueView({ onTriggerToast }) {
   const [customerGatePin, setCustomerGatePin] = useState('');
   const [isResolvingCustomerAction, setIsResolvingCustomerAction] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
-  const [isSendingLink, setIsSendingLink] = useState(false);
   const [isReassigning, setIsReassigning] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLiveApi, setIsLiveApi] = useState(false);
@@ -405,36 +401,6 @@ export default function ExceptionQueueView({ onTriggerToast }) {
       setIsReviewModalOpen(false);
     } finally {
       setIsSendingEmail(false);
-    }
-  };
-
-  // Action: Send Smart Link SMS, inform mapped route driver in DB, and open Customer Phone Preview
-  const handleSendSmartLink = async () => {
-    setIsSendingLink(true);
-    let notifyRes = null;
-    try {
-      if (token && selectedItem?.dbId) {
-        notifyRes = await notifyExceptionSmartLink(token, selectedItem.dbId, 'Smart Link SMS');
-      }
-    } catch (err) {
-      console.warn('Smart Link driver notification notice:', err.message);
-    }
-
-    broadcastSyncEvent('SMART_LINK_SENT', {
-      trackingNumber: selectedItem?.trackingNumber || selectedItem?.id,
-      routeCode: notifyRes?.routeCode || selectedItem?.routeCode,
-      driverName: notifyRes?.driverName || selectedItem?.driverName
-    });
-
-    setIsSendingLink(false);
-    setIsReviewModalOpen(false);
-    setIsCustomerPortalOpen(true);
-
-    if (onTriggerToast) {
-      const driverSuffix = notifyRes?.driverName || selectedItem?.driverName
-        ? ` · Driver ${notifyRes?.driverName || selectedItem?.driverName} (${notifyRes?.routeCode || selectedItem?.routeCode || 'Route'}) informed`
-        : '';
-      onTriggerToast(`Smart Link SMS sent to ${selectedItem.recipientName} (${selectedItem.recipientPhone})${driverSuffix}.`);
     }
   };
 
@@ -934,20 +900,6 @@ export default function ExceptionQueueView({ onTriggerToast }) {
               <div className="p-3.5 rounded-xl bg-[#140A07] border border-[#4A281E]/80 text-xs text-amber-100/90 leading-relaxed">
                 {selectedItem.suggestedAction}
               </div>
-
-              {/* SMS Preview Card */}
-              <div className="p-4 rounded-xl bg-[#120704] border border-[#4A281E]/60 space-y-2">
-                <div className="flex items-center justify-between text-xs text-amber-200/50">
-                  <span className="flex items-center gap-1.5">
-                    <MessageSquare className="w-3.5 h-3.5 text-[#FFB500]" />
-                    <span>Customer SMS Smart Link Preview</span>
-                  </span>
-                  <span className="font-mono">{selectedItem.recipientPhone}</span>
-                </div>
-                <div className="p-3 rounded-lg bg-[#22100C] border border-[#4A281E]/70 font-mono text-xs text-amber-200/90 italic leading-relaxed">
-                  "{selectedItem.previewMessage}"
-                </div>
-              </div>
             </div>
 
             {/* Reassign to Mapped Route & Driver */}
@@ -999,27 +951,15 @@ export default function ExceptionQueueView({ onTriggerToast }) {
                   <span>Resolved via Customer Smart Link</span>
                 </span>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleSendSmartLink}
-                    disabled={isSendingLink}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#351C15] hover:bg-[#4A281E] border border-[#FFB500]/50 text-[#FFB500] text-xs font-black transition cursor-pointer disabled:opacity-50"
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>{isSendingLink ? 'Sending SMS...' : 'Send Smart Link SMS'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleSendRealEmail}
-                    disabled={isSendingEmail}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] text-xs font-black transition cursor-pointer shadow-lg shadow-[#FFB500]/20 disabled:opacity-50"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>{isSendingEmail ? 'Sending Email...' : 'Send Email'}</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={handleSendRealEmail}
+                  disabled={isSendingEmail}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FFB500] hover:bg-[#F0AA00] text-[#170D0A] text-xs font-black transition cursor-pointer shadow-lg shadow-[#FFB500]/20 disabled:opacity-50"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>{isSendingEmail ? 'Sending Email...' : 'Send Email'}</span>
+                </button>
               )}
             </div>
 
