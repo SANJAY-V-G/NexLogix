@@ -29,17 +29,21 @@ function buildCacheKey(prefix, waypoints) {
 
 function buildFallbackRoute(waypoints) {
   const coordinates = waypoints.map((w) => [w.lat, w.lng]);
+  const avgUrbanSpeedKmh = 32;
+  const legDurationsMin = [];
   let totalKm = 0;
   for (let i = 1; i < waypoints.length; i++) {
     // Multiply straight-line distance by urban road factor (1.28)
-    totalKm += haversineKm(waypoints[i - 1], waypoints[i]) * 1.28;
+    const segKm = haversineKm(waypoints[i - 1], waypoints[i]) * 1.28;
+    totalKm += segKm;
+    legDurationsMin.push(Math.max(2, Math.round((segKm / avgUrbanSpeedKmh) * 60 + 2.5)));
   }
-  const avgUrbanSpeedKmh = 32;
-  const durationMin = Math.max(5, Math.round((totalKm / avgUrbanSpeedKmh) * 60 + waypoints.length * 2.5));
+  const durationMin = Math.max(5, legDurationsMin.reduce((acc, m) => acc + m, 0));
   return {
     coordinates,
     distanceKm: Number(totalKm.toFixed(1)),
     durationMin,
+    legDurationsMin,
     isLiveOsrm: false
   };
 }
@@ -84,12 +88,16 @@ export async function fetchOsrmRoute(waypoints = []) {
 
     const coordinates = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
     const distanceKm = Number(((route.distance || 0) / 1000).toFixed(1));
-    // Add realistic urban stop dwell time (~2.5 min per stop) on top of OSRM drive time
+    // Add realistic urban stop dwell time (~2 min per stop) on top of OSRM drive time
+    const legDurationsMin = Array.isArray(route.legs)
+      ? route.legs.map((leg) => Math.max(2, Math.round((leg.duration || 0) / 60) + 2))
+      : [];
     const driveMinutes = Math.round((route.duration || 0) / 60);
     const result = {
       coordinates,
       distanceKm,
       durationMin: Math.max(5, driveMinutes + Math.max(0, valid.length - 1) * 2),
+      legDurationsMin,
       isLiveOsrm: true
     };
     routeCache.set(cacheKey, result);
@@ -136,13 +144,22 @@ export async function fetchOsrmOptimizedTrip(waypoints = []) {
 
     const coordinates = trip.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
     const distanceKm = Number(((trip.distance || 0) / 1000).toFixed(1));
+    const legDurationsMin = Array.isArray(trip.legs)
+      ? trip.legs.map((leg) => Math.max(2, Math.round((leg.duration || 0) / 60) + 2))
+      : [];
     const driveMinutes = Math.round((trip.duration || 0) / 60);
-    const waypointOrder = (data.waypoints || []).map((wp) => wp.waypoint_index);
+    const waypointOrder = Array.isArray(data.waypoints)
+      ? data.waypoints
+        .map((wp, inputIdx) => ({ inputIdx, order: wp.waypoint_index ?? inputIdx }))
+        .sort((a, b) => a.order - b.order)
+        .map((x) => x.inputIdx)
+      : valid.map((_, idx) => idx);
 
     const result = {
       coordinates,
       distanceKm,
       durationMin: Math.max(5, driveMinutes + Math.max(0, valid.length - 1) * 2),
+      legDurationsMin,
       waypointOrder,
       isLiveOsrm: true
     };

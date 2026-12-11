@@ -131,7 +131,7 @@ public class ShipmentsController : ControllerBase
             shipment.RiskLevel = newRiskLevel;
 
             if (hasTimeShift)
-                shipment.ScheduledDelivery = shipment.ScheduledDelivery.AddHours(1);
+                shipment.ScheduledDelivery = shipment.ScheduledDelivery.AddMinutes(45);
 
             if (hasResolution)
             {

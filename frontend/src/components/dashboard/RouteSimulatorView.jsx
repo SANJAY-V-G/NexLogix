@@ -194,6 +194,135 @@ function normalizeRouteCode(code) {
   return code.replace(/^Route\s+/i, '').trim() || 'R-042';
 }
 
+function parseTimeToMinutes(timeStr, fallbackMin = 600) {
+  if (!timeStr || typeof timeStr !== 'string') return fallbackMin;
+  const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!match) return fallbackMin;
+  let hours = parseInt(match[1], 10);
+  const mins = parseInt(match[2], 10);
+  const meridiem = match[3]?.toUpperCase();
+  if (meridiem === 'PM' && hours < 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  return (hours * 60 + mins) % (24 * 60);
+}
+
+function formatMinutesToClock(totalMinutes) {
+  const safe = ((Math.round(totalMinutes) % (24 * 60)) + 24 * 60) % (24 * 60);
+  const hrs = Math.floor(safe / 60);
+  const mins = safe % 60;
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+function buildScenarioTimeline(stops = [], interventions = {}, osrmBaseline = {}, osrmOptimized = {}) {
+  if (!Array.isArray(stops) || stops.length === 0) return [];
+
+  const anyActive = Boolean(
+    interventions.redirectLocker || interventions.shiftCommercial || interventions.smartLink
+  );
+
+  if (!anyActive) {
+    return stops.map((s) => ({
+      stop: `Stop ${s.num}`,
+      time: s.time,
+      baseTime: s.time,
+      isOptimized: false,
+      badge: null
+    }));
+  }
+
+  let orderIndices = stops.map((_, idx) => idx);
+  const tripOrder = osrmOptimized?.waypointOrder;
+  const wasResequenced =
+    interventions.shiftCommercial &&
+    Array.isArray(tripOrder) &&
+    tripOrder.length === stops.length + 1;
+
+  if (wasResequenced) {
+    const candidate = tripOrder.filter((wpIdx) => wpIdx > 0).map((wpIdx) => wpIdx - 1);
+    const uniqueValid = new Set(candidate);
+    if (
+      candidate.length === stops.length &&
+      uniqueValid.size === stops.length &&
+      candidate.every((i) => i >= 0 && i < stops.length)
+    ) {
+      orderIndices = candidate;
+    }
+  }
+
+  const commercialStartIdx = Math.floor(stops.length / 2);
+  const isCommercialIndex = (idx) => {
+    const st = stops[idx];
+    const isLocker = Boolean(interventions.redirectLocker && st?.isCritical);
+    return Boolean(interventions.shiftCommercial && !isLocker && (idx >= commercialStartIdx || st?.isCritical));
+  };
+
+  if (interventions.shiftCommercial) {
+    const morning = orderIndices.filter((idx) => !isCommercialIndex(idx));
+    const evening = orderIndices.filter((idx) => isCommercialIndex(idx));
+    orderIndices = [...morning, ...evening];
+  }
+
+  const baseMinutesList = stops.map((s, idx) => parseTimeToMinutes(s.time, 600 + idx * 14));
+  const avgStepGap =
+    stops.length > 1
+      ? Math.max(6, Math.round((baseMinutesList[baseMinutesList.length - 1] - baseMinutesList[0]) / (stops.length - 1)))
+      : 12;
+
+  const baseLegs = Array.isArray(osrmBaseline?.legDurationsMin) ? osrmBaseline.legDurationsMin : [];
+  const optLegs = Array.isArray(osrmOptimized?.legDurationsMin) ? osrmOptimized.legDurationsMin : [];
+
+  let cumulativeSavedMin = 0;
+  let prevArrivalMin = baseMinutesList[0];
+
+  return orderIndices.map((origIdx, seqPos) => {
+    const s = stops[origIdx];
+    const baseMin = baseMinutesList[origIdx];
+
+    const isLockerRedirect = Boolean(interventions.redirectLocker && s.isCritical);
+    const isCommercialStop = isCommercialIndex(origIdx);
+    const isSmartLinkStop = Boolean(interventions.smartLink && (s.isCritical || origIdx === 1));
+
+    const legDelta =
+      seqPos < optLegs.length && origIdx < baseLegs.length
+        ? optLegs[seqPos] - baseLegs[origIdx]
+        : 0;
+    cumulativeSavedMin += Math.max(-8, Math.min(8, legDelta));
+
+    if (isLockerRedirect) cumulativeSavedMin -= 5;
+    if (isSmartLinkStop) cumulativeSavedMin -= 4;
+
+    let projectedMin;
+    if (seqPos === 0) {
+      projectedMin = baseMinutesList[0] + (isSmartLinkStop ? -3 : 0);
+    } else if (wasResequenced) {
+      const legStep =
+        seqPos < optLegs.length && origIdx < baseLegs.length && baseLegs[origIdx] > 0
+          ? Math.max(5, Math.round(avgStepGap * (optLegs[seqPos] / baseLegs[origIdx])))
+          : avgStepGap;
+      projectedMin = prevArrivalMin + legStep + (isLockerRedirect ? -4 : 0) + (isSmartLinkStop ? -3 : 0);
+    } else {
+      projectedMin = Math.max(prevArrivalMin + 4, baseMin + cumulativeSavedMin);
+    }
+
+    const displayMin = projectedMin + (isCommercialStop ? 45 : 0);
+    prevArrivalMin = projectedMin;
+
+    const isOptimized = isLockerRedirect || isCommercialStop || isSmartLinkStop;
+    let badge = null;
+    if (isLockerRedirect) badge = 'Locker';
+    else if (isCommercialStop) badge = '+45m';
+    else if (isSmartLinkStop) badge = 'Confirmed';
+
+    return {
+      stop: `Stop ${s.num}`,
+      time: formatMinutesToClock(displayMin),
+      baseTime: s.time,
+      isOptimized,
+      badge
+    };
+  });
+}
+
 export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = null }) {
   const { token } = useAuth();
 
@@ -339,7 +468,7 @@ export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = 
 
     const appliedList = [];
     if (interventions.redirectLocker) appliedList.push('Parcel Locker Diversion (Stop 04)');
-    if (interventions.shiftCommercial) appliedList.push('Shift Commercial Delivery Window (+1h)');
+    if (interventions.shiftCommercial) appliedList.push('Shift Commercial Delivery Window (+45m)');
     if (interventions.smartLink) appliedList.push('Customer Smart-Link Confirmation');
 
     try {
@@ -616,35 +745,68 @@ export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = 
 
   const baseOutcomes = getOutcomes();
   const showDiversion = Boolean(interventions.redirectLocker || interventions.shiftCommercial);
-  const osrmTimeSavedMin =
-    showDiversion && osrmBaseline.durationMin > 0 && osrmOptimized.durationMin > 0
-      ? osrmBaseline.durationMin - osrmOptimized.durationMin
-      : 0;
+  const hasAnyIntervention = activeInterventionCount > 0;
   const osrmDistDeltaKm =
     showDiversion && osrmBaseline.distanceKm > 0 && osrmOptimized.distanceKm > 0
       ? Number((osrmBaseline.distanceKm - osrmOptimized.distanceKm).toFixed(1))
       : 0;
 
+  const hasOsrmTimes = osrmBaseline.durationMin > 0;
+  const dwellSavedMin =
+    (interventions.redirectLocker ? 6 : 0) +
+    (interventions.smartLink ? 5 : 0) +
+    (interventions.shiftCommercial ? 4 : 0);
+
+  const computedTimeBeforeMin = hasOsrmTimes ? osrmBaseline.durationMin : null;
+  const rawOptimizedDriveMin =
+    hasOsrmTimes && showDiversion && osrmOptimized.durationMin > 0
+      ? osrmOptimized.durationMin
+      : computedTimeBeforeMin;
+  const computedTimeAfterMin =
+    computedTimeBeforeMin != null
+      ? hasAnyIntervention
+        ? Math.max(5, rawOptimizedDriveMin - dwellSavedMin)
+        : computedTimeBeforeMin
+      : null;
+
+  const totalSavedMin =
+    computedTimeBeforeMin != null && computedTimeAfterMin != null
+      ? computedTimeBeforeMin - computedTimeAfterMin
+      : 0;
+
+  const dynamicTimeFields = hasOsrmTimes
+    ? {
+      timeBefore: formatMinutesToDuration(computedTimeBeforeMin),
+      timeAfter: formatMinutesToDuration(computedTimeAfterMin),
+      timeDelta: !hasAnyIntervention
+        ? '0 mins (Baseline)'
+        : totalSavedMin > 0
+          ? `-${totalSavedMin} mins saved${osrmDistDeltaKm > 0 ? ` (-${osrmDistDeltaKm} km)` : ''}`
+          : totalSavedMin < 0
+            ? `+${Math.abs(totalSavedMin)} mins (Locker detour)`
+            : '0 mins (No Change)'
+    }
+    : {
+      timeBefore: baseOutcomes.timeBefore,
+      timeAfter: baseOutcomes.timeAfter,
+      timeDelta: baseOutcomes.timeDelta
+    };
+
+  const dynamicTimeline = useMemo(
+    () => buildScenarioTimeline(currentConfig.stops, interventions, osrmBaseline, osrmOptimized),
+    [currentConfig.stops, interventions, osrmBaseline, osrmOptimized]
+  );
+
   const outcomes = mlSimulation?.mlPowered
     ? {
       ...baseOutcomes,
+      ...dynamicTimeFields,
       riskBefore: `${mlSimulation.riskBeforePct}%`,
       riskAfter: activeInterventionCount === 0 ? `${mlSimulation.riskBeforePct}%` : `${mlSimulation.riskAfterPct}%`,
       riskDelta:
         activeInterventionCount === 0
           ? '0% (No Change)'
           : `${mlSimulation.riskDeltaPct > 0 ? '+' : ''}${mlSimulation.riskDeltaPct}% Risk (ML)`,
-      timeBefore: osrmBaseline.durationMin > 0 ? formatMinutesToDuration(osrmBaseline.durationMin) : baseOutcomes.timeBefore,
-      timeAfter:
-        showDiversion && osrmOptimized.durationMin > 0
-          ? formatMinutesToDuration(osrmOptimized.durationMin)
-          : osrmBaseline.durationMin > 0
-            ? formatMinutesToDuration(osrmBaseline.durationMin)
-            : baseOutcomes.timeAfter,
-      timeDelta:
-        osrmTimeSavedMin > 0
-          ? `-${osrmTimeSavedMin} mins (${osrmDistDeltaKm > 0 ? `-${osrmDistDeltaKm} km` : 'OSRM'})`
-          : baseOutcomes.timeDelta,
       costBefore: mlSimulation.costBefore || baseOutcomes.costBefore,
       costAfter:
         activeInterventionCount === 0
@@ -655,7 +817,10 @@ export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = 
           ? '$0.00 Net Savings'
           : mlSimulation.costDelta || baseOutcomes.costDelta
     }
-    : baseOutcomes;
+    : {
+      ...baseOutcomes,
+      ...dynamicTimeFields
+    };
 
   return (
     <div className="space-y-6 md:space-y-8">
@@ -834,14 +999,21 @@ export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = 
             <div className="mt-6 pt-5 border-t border-[#4A281E]/60 space-y-3">
               <div className="flex items-center justify-between text-xs font-mono font-extrabold text-amber-200/50 uppercase tracking-wider">
                 <span>ESTIMATED ARRIVAL · SCENARIO</span>
-                <span className="text-[#FFB500] font-sans text-xs">Dynamic Resequence Active</span>
+                <span className={`font-sans text-xs ${hasAnyIntervention ? 'text-[#FFB500]' : 'text-amber-200/50'}`}>
+                  {interventions.shiftCommercial
+                    ? 'Dynamic Resequence +45m Active'
+                    : hasAnyIntervention
+                      ? 'Live Scenario Updated'
+                      : 'Baseline Schedule'}
+                </span>
               </div>
 
-              {/* 8 Connected Timeline Dots */}
+              {/* Connected Timeline Dots */}
               <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                {currentConfig.timeline.map((item) => (
+                {dynamicTimeline.map((item) => (
                   <div
                     key={item.stop}
+                    title={item.baseTime !== item.time ? `Baseline ${item.baseTime} → Scenario ${item.time}` : `Baseline ${item.time}`}
                     className={`rounded-xl p-2.5 text-center border transition ${item.isOptimized
                       ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-200 shadow-md shadow-emerald-950/50'
                       : 'bg-[#180A07] border-[#4A281E]/70 text-amber-100/80'
@@ -853,6 +1025,11 @@ export default function RouteSimulatorView({ onTriggerToast, initialRouteCode = 
                     <p className="text-xs font-mono font-black tabular-nums mt-0.5">
                       {item.time}
                     </p>
+                    {item.badge && (
+                      <p className="text-[9px] font-mono font-bold text-emerald-300/90 mt-0.5">
+                        {item.badge}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
